@@ -1,8 +1,7 @@
 from dataclasses import MISSING, asdict, fields, is_dataclass
 from typing import Any
-from pyline.command import Command
-from pyline.query import Query
-from pyline import mediator as default_mediator
+from .command import Command
+from .query import Query
 from .handler_mediator import HandlerMediator
 from .exceptions import PipelineError
 import logging
@@ -38,15 +37,21 @@ class Pipe:
                 to the given dict do not affect the pipe, and runs do not
                 change it.
             steps (list[Command | Query]): List of Command/Query classes (not instances) to execute.
-            mediator (HandlerMediator, optional): The mediator instance to use. 
-                                                  Defaults to the global mediator.
+            mediator (HandlerMediator, optional): The mediator instance to use.
+                Defaults to the module-level `pyline.mediator`; applications
+                should pass their own.
         """
         self.initial_context: dict[str, Any] = dict(context)
         self.context: dict[str, Any] = dict(context)
         """The context of the last finished run (the initial context before any run)."""
         self.name: str = name
         self.steps: list[type[Command | Query[Any]]] = steps
-        self.mediator = mediator or default_mediator
+        if mediator is None:
+            # Imported here: the package creates the module-level mediator
+            # after importing this module.
+            from . import mediator as default_mediator
+            mediator = default_mediator
+        self.mediator: HandlerMediator = mediator
 
     def context_to_params(
         self, step: type[Command | Query[Any]], context: dict[str, Any] | None = None

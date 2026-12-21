@@ -11,7 +11,7 @@ Thank you for your interest in contributing to PyLine!
 ## Standards
 
 - **Formatting**: We use `black` for code formatting.
-- **Typing**: All core logic must pass `mypy --strict src`. Typing behaviour that must fail (wrong handler pairings and similar) is covered by files in `tests/typecheck/`.
+- **Typing**: All core logic must pass `mypy --strict src`. Typing behaviour that must fail (wrong handler pairings and similar) is covered by files in `tests/typecheck/`. The examples must pass too: `MYPYPATH=src mypy --strict examples` (`make lint` runs both).
 - **Testing**: Maintain 100% code coverage. Run tests with `pytest`.
 
 ## Pull Request Process

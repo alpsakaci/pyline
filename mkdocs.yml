@@ -1,4 +1,7 @@
 site_name: PyLine Core
+site_url: https://alpsakaci.github.io/pyline/
+repo_url: https://github.com/alpsakaci/pyline
+repo_name: alpsakaci/pyline
 theme:
   name: material
   palette:

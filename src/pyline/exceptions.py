@@ -17,7 +17,9 @@ class IncompatibleHandlerError(HandlerNotFoundError, TypeError):
     At registration: the handler declares a message type (for example
     `CommandHandler[CreateUser]`) that the registered type is not, nor a
     subclass of. On `send`: a command is registered to a query handler or the
-    other way round.
+    other way round. On `EventBus.subscribe`: the handler declares an event
+    type (`EventHandler[UserCreated]`) that the subscribed type is not, nor a
+    subclass of.
 
     Subclasses `HandlerNotFoundError`, which `send` raised for this case before
     4.0.0, and `TypeError`, so existing `except` clauses keep working.

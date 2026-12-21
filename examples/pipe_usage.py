@@ -82,7 +82,7 @@ class ProcessPaymentCommandHandler(CommandHandler[ProcessPaymentCommand]):
 # 2. Define and Run the Pipeline
 
 
-async def main():
+async def main() -> None:
     # Initial context contains the starting parameters.
     # Note that 'order_id' is pre-generated here to follow strict CQRS for the command.
     initial_context = {"order_id": 1024, "product_id": 7, "quantity": 3}

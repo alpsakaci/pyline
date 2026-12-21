@@ -290,3 +290,18 @@ def test_context_to_params_defaults_to_pipe_context(increment_mediator: HandlerM
 
     assert pipe.context_to_params(IncrementQuery) == {"x": 7}
     assert pipe.context_to_params(IncrementQuery, {"x": 8}) == {"x": 8}
+
+
+def test_pipe_is_exported_from_package_root():
+    import pyline
+    from pyline.pipe import Pipe as ModulePipe
+
+    assert pyline.Pipe is ModulePipe
+    assert "Pipe" in pyline.__all__
+
+
+def test_pipe_module_does_not_import_the_global_mediator():
+    import pyline.pipe
+
+    assert not hasattr(pyline.pipe, "default_mediator")
+    assert not hasattr(pyline.pipe, "mediator")

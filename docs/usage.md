@@ -214,7 +214,7 @@ mediator.register_handler(RegisterUserCommand, RegisterUserHandler(SqlUserReposi
 Pipelines chain several commands and queries into one flow, feeding each step from a shared context. They suit short, linear flows; read [Limits of `Pipe`](#limits-of-pipe) before using one for core business logic.
 
 ```python
-from pyline.pipe import Pipe
+from pyline import Pipe
 
 pipe = Pipe(
     name="Full Registration Flow",
@@ -291,12 +291,42 @@ async def run_event_bus() -> None:
     await bus.shutdown()
 ```
 
+### Typed Subscriptions
+
+`subscribe` binds the event type to the handler, like `register_handler` on the mediator. A handler can be subscribed to the event it declares, to a subclass of it, or (for `EventHandler[BaseEvent]`) to anything. A wrong pair is a type error, and pyline also rejects it at subscription time with `IncompatibleHandlerError`:
+
+```python
+bus.subscribe(UserCreatedEvent, EmailNotificationHandler())  # ok
+bus.subscribe(BaseEvent, GeneralLogger())                    # ok
+bus.subscribe(OrderPlacedEvent, EmailNotificationHandler())  # mypy error and IncompatibleHandlerError
+bus.subscribe(BaseEvent, EmailNotificationHandler())         # same: it would receive every event
+```
+
+A bare `EventHandler` subclass (no type argument) is not checked. `unsubscribe(event_type, handler)` removes a subscription and returns whether it existed; events already published keep running.
+
+### Handling Handler Errors
+
+A failing handler never reaches the publisher. The error is logged (logger `pyline.event_bus`), then passed to `on_error` if the bus has one, so you can count it, alert on it or store the event for a retry:
+
+```python
+from typing import Any
+
+from pyline import BaseEvent, EventBus, EventHandler
+
+async def report(event: BaseEvent, handler: EventHandler[Any], error: Exception) -> None:
+    metrics.increment("event_handler_errors", tags={"handler": type(handler).__name__})
+
+bus = EventBus(on_error=report)
+```
+
+`on_error` may be a plain or an async function. If it raises, that error is logged as well and the bus keeps running.
+
 ### Limits of `EventBus`
 
 `EventBus` is an in-process, in-memory bus. `publish` starts one `asyncio` task per handler and returns at once (fire and forget):
 
 - **Events can be lost.** Nothing is stored. If the process crashes, restarts or is killed before a handler finishes, the event is gone. `shutdown(timeout=...)` cancels the handlers still running when the timeout passes.
-- **Handler errors stay inside the bus.** An exception in a handler is logged (logger `pyline.event_bus`) and swallowed: the publisher is not told, other handlers still run, and there is no retry.
+- **Handler errors stay inside the bus.** An exception in a handler is logged (logger `pyline.event_bus`) and passed to `on_error` if set: the publisher is not told, other handlers still run, and there is no retry.
 - **No ordering.** Handlers of one event run concurrently; do not rely on the order of handlers or of events.
 - **Needs a running event loop.** Call `publish` from async code on the event loop; from synchronous code or another thread it raises `EventBusError`, whether or not anyone subscribes.
 - **Closed after `shutdown()`.** Events published afterwards are dropped with a warning (`bus.closed` is `True`). `bus.start()` opens it again and keeps the subscriptions, for example between tests that share the module-level `event_bus`.

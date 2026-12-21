@@ -4,7 +4,7 @@ from .middleware import Middleware, CallNext, Message
 from .handler_mediator import HandlerMediator
 from .base_event import BaseEvent
 from .event_handler import EventHandler
-from .event_bus import EventBus
+from .event_bus import EventBus, EventErrorHandler
 from .exceptions import (
     PyLineError,
     EventBusError,
@@ -14,8 +14,9 @@ from .exceptions import (
     PipelineError,
 )
 from .unit_of_work import UnitOfWork
+from .pipe import Pipe
 
-__version__ = "4.0.0"
+__version__ = "4.1.0"
 
 __all__ = [
     "BaseEvent",
@@ -24,6 +25,7 @@ __all__ = [
     "CommandHandler",
     "EventBus",
     "EventBusError",
+    "EventErrorHandler",
     "EventHandler",
     "HandlerMediator",
     "HandlerNotFoundError",
@@ -31,6 +33,7 @@ __all__ = [
     "Message",
     "Middleware",
     "NoActiveUnitOfWorkError",
+    "Pipe",
     "PipelineError",
     "PyLineError",
     "Query",

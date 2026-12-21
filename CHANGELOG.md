@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.1.0] - 2026-12-21
+### Added
+- `EventBus.subscribe` is typed like `register_handler`: `subscribe(type[TEvent], EventHandler[TEvent])`. A handler can be subscribed to the event it declares, a subclass of it, or (`EventHandler[BaseEvent]`) anything; a wrong pair such as `subscribe(OrderPlaced, EventHandler[UserCreated]())` is a type error and raises `IncompatibleHandlerError` at subscription time. Before, it was accepted and failed on the first `publish`, only in the log. Bare `EventHandler` subclasses are not checked.
+- `EventBus(on_error=...)`: called with the event, the handler and the exception when an event handler raises, after the error is logged. Plain or async function; an error in the hook is logged too. Type alias `EventErrorHandler`.
+- `EventBus.unsubscribe(event_type, handler)`, returns whether the subscription existed.
+- `Pipe` is exported from the package root: `from pyline import Pipe`.
+
+### Changed
+- `pyline.pipe` no longer imports the module-level `mediator` at import time; a `Pipe` created without `mediator=` still uses it.
+- Examples pass `mypy --strict`; CI type-checks and runs them.
+- GitHub Actions updated to Node 24 versions (`checkout@v7`, `setup-python@v7`, `upload-artifact@v7`, `download-artifact@v8`).
+- Bumped package version to `4.1.0`.
+
+### Documentation
+- The docs site is built with MkDocs and deployed to GitHub Pages from Actions: [alpsakaci.github.io/pyline](https://alpsakaci.github.io/pyline/). Before, Pages served the raw Markdown through Jekyll and the API reference did not render. README links point to the site.
+- Usage guide: Typed Subscriptions and Handling Handler Errors sections.
+
 ## [4.0.0] - 2026-12-21
 ### Upgrading from 3.x
 Three changes can break existing code; everything else is additive:

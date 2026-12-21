@@ -43,17 +43,18 @@ PyLine uses Python's `dataclasses.fields` to inspect the requirements of each st
 The `EventBus` provides a mechanism for decoupling components via asynchronous events. 
 
 ### Background Execution
-When an event is published via `bus.publish()`, registered `EventHandler`s are executed in background tasks using `asyncio.create_task()`. Publishing never blocks the main execution flow, which suits side effects like sending emails or tracking metrics. The bus is in memory and fire-and-forget: handler errors are logged, not raised to the publisher, and there is no retry.
+When an event is published via `bus.publish()`, registered `EventHandler`s are executed in background tasks using `asyncio.create_task()`. Publishing never blocks the main execution flow, which suits side effects like sending emails or tracking metrics. The bus is in memory and fire-and-forget: handler errors are logged and passed to an optional `on_error` hook, not raised to the publisher, and there is no retry.
 
 ### Graceful Shutdown
 The event bus tracks pending background tasks and provides a `shutdown()` method to "drain" them, with an optional timeout. Without a timeout it waits for every pending handler; with one, the handlers still running when it expires are cancelled. Nothing is persisted, so events whose handlers have not finished are lost if the process crashes or is killed. Events that must not be lost need a transactional outbox (see [Limits of `EventBus`](usage.md#limits-of-eventbus)).
 
 ## Type Safety & Overloads
 
-PyLine uses Python's typing system on the mediator path and is checked with `mypy --strict`:
+PyLine uses Python's typing system on the mediator and event bus paths and is checked with `mypy --strict`:
 - `mediator.send` uses `@overload`: sending a `Command` returns `None`, sending a `Query[TResult]` returns `TResult`.
 - Handlers are generic in their message: `CommandHandler[TCommand]`, `QueryHandler[TQuery, TResult]`.
 - `register_handler` binds the message type to the handler, so a wrong pair is a type error; the `@register` decorator is checked at registration time instead.
+- `EventBus.subscribe` binds the event type to an `EventHandler[TEvent]` the same way, and rejects a wrong pair at subscription time too.
 - Registration also rejects a query handler whose declared result the query does not accept (`QueryHandler[CountOrders, str]` for a `Query[int]`). Type checkers cannot express this, so it is checked at registration, not by mypy.
 
 A type checker then catches wrong messages, results and registrations before the code runs, and registration catches the rest at startup. One place is not covered: a `Pipe` passes values through an untyped `dict`.

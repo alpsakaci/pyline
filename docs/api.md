@@ -20,6 +20,8 @@ This page provides an automatically generated reference of the PyLine Core API.
 
 ::: pyline.event_bus.EventBus
 
+::: pyline.event_bus.EventErrorHandler
+
 ::: pyline.base_event.BaseEvent
 
 ::: pyline.event_handler.EventHandler

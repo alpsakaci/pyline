@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass
+from typing import Any
 from pyline import Query, QueryResult, QueryHandler, Command, CommandHandler, mediator
 
 
@@ -18,7 +19,7 @@ class CreateUserCommandHandler(CommandHandler[CreateUserCommand]):
 
 @dataclass
 class GetUserByNameQueryResult(QueryResult):
-    user: dict
+    user: dict[str, Any]
     email: str
 
 
@@ -37,7 +38,7 @@ class GetUserByNameQueryHandler(QueryHandler[GetUserByNameQuery, GetUserByNameQu
         )
 
 
-async def main():
+async def main() -> None:
     # Execute a command
     command = CreateUserCommand(name="John Doe")
     await mediator.send(command)

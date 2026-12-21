@@ -42,7 +42,7 @@ event_bus.subscribe(OrderProcessedEvent, InventoryUpdateHandler())
 event_bus.subscribe(BaseEvent, GlobalLogger())
 
 
-async def main():
+async def main() -> None:
     print("--- 🛒 Processing Checkout ---")
 
     event = OrderProcessedEvent(order_id=99, total_amount=249.99)

@@ -5,9 +5,10 @@ test:
 
 lint:
 	./venv/bin/mypy --strict src
+	MYPYPATH=src ./venv/bin/mypy --strict examples
 
 docs:
-	./venv/bin/mkdocs build
+	./venv/bin/mkdocs build --strict
 
 serve-docs:
 	./venv/bin/mkdocs serve

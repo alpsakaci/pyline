@@ -104,18 +104,18 @@ class SqlUserRepository:
 app_mediator = HandlerMediator(middlewares=[uow])
 ```
 
-Nested sends join the same unit; other tasks (such as `EventBus` handlers) cannot use it. See [Unit of Work](https://github.com/alpsakaci/pyline/blob/main/docs/usage.md#unit-of-work-sessions-and-transactions).
+Nested sends join the same unit; other tasks (such as `EventBus` handlers) cannot use it. See [Unit of Work](https://alpsakaci.github.io/pyline/usage/#unit-of-work-sessions-and-transactions).
 
 ### 5. Use Your Own Mediator in Applications
 
-The module-level `mediator` is handy for scripts. In an application, create a `HandlerMediator()` in your composition root instead: tests get a fresh, isolated instance and middlewares stay scoped to it. `has_handler()` and `registered_types()` show what is registered. See [docs/usage.md](https://github.com/alpsakaci/pyline/blob/main/docs/usage.md#your-own-mediator-instance).
+The module-level `mediator` is handy for scripts. In an application, create a `HandlerMediator()` in your composition root instead: tests get a fresh, isolated instance and middlewares stay scoped to it. `has_handler()` and `registered_types()` show what is registered. See [Your Own Mediator Instance](https://alpsakaci.github.io/pyline/usage/#your-own-mediator-instance).
 
 ## Advanced: Pipeline Orchestration
 
 Chain multiple commands and queries into a single workflow with shared context. Results from steps (dicts, dataclasses, objects with `__dict__` or `__slots__`) are automatically mapped and merged back into the context:
 
 ```python
-from pyline.pipe import Pipe
+from pyline import Pipe
 
 pipe = Pipe(
     name="Registration Flow",
@@ -128,7 +128,7 @@ pipe = Pipe(
 final_context = await pipe.run()
 ```
 
-The context is a plain `dict`: steps are fed by field name and values are not type-checked. Use `Pipe` for short flows and scripts; for core business flows prefer one command handler that sends typed messages. See [Limits of `Pipe`](https://github.com/alpsakaci/pyline/blob/main/docs/usage.md#limits-of-pipe).
+The context is a plain `dict`: steps are fed by field name and values are not type-checked. Use `Pipe` for short flows and scripts; for core business flows prefer one command handler that sends typed messages. See [Limits of `Pipe`](https://alpsakaci.github.io/pyline/usage/#limits-of-pipe).
 
 ## Event-Driven Architecture (Event Bus)
 
@@ -169,11 +169,11 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
-`EventBus` is in-memory and fire-and-forget: if the process stops, pending events are lost, and handler errors are only logged. For events that must not be lost, use a transactional outbox. See [Limits of `EventBus`](https://github.com/alpsakaci/pyline/blob/main/docs/usage.md#limits-of-eventbus).
+`EventBus` is in-memory and fire-and-forget: if the process stops, pending events are lost, and handler errors are logged and passed to an optional `on_error` hook, never to the publisher. For events that must not be lost, use a transactional outbox. See [Limits of `EventBus`](https://alpsakaci.github.io/pyline/usage/#limits-of-eventbus).
 
 ## Documentation
 
-For detailed guides and full API reference, visit our documentation site (coming soon).
+Guides, architecture notes and the full API reference: [alpsakaci.github.io/pyline](https://alpsakaci.github.io/pyline/).
 
 ## Contributing
 

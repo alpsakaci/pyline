@@ -1,7 +1,10 @@
 import asyncio
 import pytest
 from dataclasses import dataclass
+from typing import TypeVar
 from pyline import BaseEvent, EventHandler, event_bus
+
+TE = TypeVar("TE", bound=BaseEvent)
 
 @dataclass(frozen=True)
 class UserCreatedEvent(BaseEvent):
@@ -307,3 +310,171 @@ def test_publish_on_closed_bus_without_loop_only_warns(caplog):
 
     bus.publish(UserCreatedEvent(user_id=1, username="late"))  # no error: dropped
     assert "EventBus is shutting down" in caplog.text
+
+
+# --- Typed subscribe (PY-19) -------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class OrderPlacedEvent(BaseEvent):
+    order_id: int
+
+
+@dataclass(frozen=True)
+class AdminCreatedEvent(UserCreatedEvent):
+    pass
+
+
+def test_subscribe_rejects_handler_for_another_event():
+    from pyline import IncompatibleHandlerError
+    from pyline.event_bus import EventBus
+    bus = EventBus()
+
+    with pytest.raises(IncompatibleHandlerError, match="NotificationHandler handles UserCreatedEvent, cannot be subscribed to OrderPlacedEvent"):
+        bus.subscribe(OrderPlacedEvent, NotificationHandler())  # type: ignore[misc]
+
+    assert isinstance(IncompatibleHandlerError("x"), TypeError)
+
+
+def test_subscribe_rejects_handler_for_a_subclass_to_the_base():
+    from pyline import IncompatibleHandlerError
+    from pyline.event_bus import EventBus
+
+    class AdminHandler(EventHandler[AdminCreatedEvent]):
+        async def handle(self, event: AdminCreatedEvent) -> None:
+            pass
+
+    with pytest.raises(IncompatibleHandlerError):
+        EventBus().subscribe(UserCreatedEvent, AdminHandler())  # type: ignore[misc]
+
+
+@pytest.mark.asyncio
+async def test_subscribe_accepts_subclass_events_and_undeclared_handlers():
+    from pyline.event_bus import EventBus
+    bus = EventBus()
+
+    class Untyped(EventHandler):  # type: ignore[type-arg]
+        def __init__(self) -> None:
+            self.events: list[BaseEvent] = []
+
+        async def handle(self, event: BaseEvent) -> None:
+            self.events.append(event)
+
+    class Generic_(EventHandler[TE]):  # parameterized by a type variable: not checked
+        async def handle(self, event: TE) -> None:
+            pass
+
+    handler = NotificationHandler()
+    untyped = Untyped()
+    bus.subscribe(AdminCreatedEvent, handler)
+    bus.subscribe(OrderPlacedEvent, untyped)
+    bus.subscribe(OrderPlacedEvent, Generic_())
+
+    bus.publish(AdminCreatedEvent(user_id=1, username="root"))
+    bus.publish(OrderPlacedEvent(order_id=2))
+    await bus.wait_for_completion()
+
+    assert handler.call_count == 1
+    assert len(untyped.events) == 1
+
+
+# --- unsubscribe (PY-20) -----------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_unsubscribe_stops_delivery():
+    from pyline.event_bus import EventBus
+    bus = EventBus()
+    removed, kept = NotificationHandler(), NotificationHandler()
+    bus.subscribe(UserCreatedEvent, removed)
+    bus.subscribe(UserCreatedEvent, kept)
+
+    assert bus.unsubscribe(UserCreatedEvent, removed) is True
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert removed.call_count == 0
+    assert kept.call_count == 1
+
+
+def test_unsubscribe_unknown_handler_returns_false():
+    from pyline.event_bus import EventBus
+    bus = EventBus()
+    handler = NotificationHandler()
+
+    assert bus.unsubscribe(UserCreatedEvent, handler) is False
+    bus.subscribe(UserCreatedEvent, handler)
+    assert bus.unsubscribe(UserCreatedEvent, NotificationHandler()) is False
+    assert bus.unsubscribe(UserCreatedEvent, handler) is True
+    assert bus._subscribers == {}
+
+
+# --- on_error (PY-20) --------------------------------------------------------
+
+class FailingNotification(EventHandler[UserCreatedEvent]):
+    async def handle(self, event: UserCreatedEvent) -> None:
+        raise ValueError("boom")
+
+
+@pytest.mark.asyncio
+async def test_on_error_receives_event_handler_and_error(caplog):
+    from pyline.event_bus import EventBus
+    calls = []
+
+    def on_error(event, handler, error):
+        calls.append((event, handler, error))
+
+    bus = EventBus(on_error=on_error)
+    handler = FailingNotification()
+    bus.subscribe(UserCreatedEvent, handler)
+    event = UserCreatedEvent(user_id=1, username="a")
+    bus.publish(event)
+    await bus.wait_for_completion()
+
+    assert len(calls) == 1
+    assert calls[0][0] is event and calls[0][1] is handler
+    assert isinstance(calls[0][2], ValueError)
+    assert "Error in event handler FailingNotification" in caplog.text  # still logged
+
+
+@pytest.mark.asyncio
+async def test_async_on_error_is_awaited():
+    from pyline.event_bus import EventBus
+    seen = []
+
+    async def on_error(event, handler, error):
+        await asyncio.sleep(0)
+        seen.append(str(error))
+
+    bus = EventBus(on_error=on_error)
+    bus.subscribe(UserCreatedEvent, FailingNotification())
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert seen == ["boom"]
+
+
+@pytest.mark.asyncio
+async def test_error_in_on_error_is_logged_not_raised(caplog):
+    from pyline.event_bus import EventBus
+
+    def on_error(event, handler, error):
+        raise RuntimeError("hook failed")
+
+    bus = EventBus(on_error=on_error)
+    bus.subscribe(UserCreatedEvent, FailingNotification())
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert "Error in on_error while reporting ValueError from FailingNotification" in caplog.text
+    assert "hook failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_on_error_not_called_when_handlers_succeed():
+    from pyline.event_bus import EventBus
+    calls = []
+    bus = EventBus(on_error=lambda *args: calls.append(args))
+    bus.subscribe(UserCreatedEvent, NotificationHandler())
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert calls == []
