@@ -4,7 +4,7 @@ test:
 	./venv/bin/pytest
 
 lint:
-	./venv/bin/mypy src
+	./venv/bin/mypy --strict src
 
 docs:
 	./venv/bin/mkdocs build

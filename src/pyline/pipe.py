@@ -1,5 +1,4 @@
-from abc import ABC
-from dataclasses import fields, is_dataclass
+from dataclasses import MISSING, asdict, fields, is_dataclass
 from typing import Any
 from pyline.command import Command
 from pyline.query import Query
@@ -11,12 +10,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-class Pipe(ABC):
+class Pipe:
     """
     Orchestrates a sequence of Commands and Queries.
 
     Executes a list of steps sequentially, sharing a context dictionary between them.
     Output of one step (QueryResult) can be input to the next step.
+
+    Every `run()` starts from a copy of the initial context: the caller's dict is
+    never changed, and running the same pipe again (or concurrently) gives the
+    same result as the first run.
     """
 
     def __init__(
@@ -31,22 +34,29 @@ class Pipe(ABC):
 
         Args:
             name (str): The name of the pipeline (for logging).
-            context (dict): Initial shared context data.
+            context (dict): Initial shared context data. Copied: later changes
+                to the given dict do not affect the pipe, and runs do not
+                change it.
             steps (list[Command | Query]): List of Command/Query classes (not instances) to execute.
             mediator (HandlerMediator, optional): The mediator instance to use. 
                                                   Defaults to the global mediator.
         """
-        self.context: dict[str, Any] = context
+        self.initial_context: dict[str, Any] = dict(context)
+        self.context: dict[str, Any] = dict(context)
+        """The context of the last finished run (the initial context before any run)."""
         self.name: str = name
         self.steps: list[type[Command | Query[Any]]] = steps
         self.mediator = mediator or default_mediator
 
-    def context_to_params(self, step: type[Command | Query[Any]]) -> dict[str, Any]:
+    def context_to_params(
+        self, step: type[Command | Query[Any]], context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """
         Maps context data to the parameters of a step (dataclass).
 
         Args:
             step (Command | Query): The step class to prepare parameters for.
+            context (dict, optional): The context to read. Defaults to `self.context`.
 
         Returns:
             dict: A dictionary of parameters extracted from the context.
@@ -57,13 +67,13 @@ class Pipe(ABC):
         if not is_dataclass(step):
             raise PipelineError(f"Step {step.__name__} must be a dataclass")
 
-        from dataclasses import MISSING
-        
+        if context is None:
+            context = self.context
         step_fields = fields(step)
         missing_keys = [
             f.name
             for f in step_fields
-            if f.name not in self.context
+            if f.name not in context
             and f.default is MISSING
             and f.default_factory is MISSING
         ]
@@ -73,35 +83,38 @@ class Pipe(ABC):
             )
 
         step_keys = [f.name for f in step_fields]
-        params = {key: self.context[key] for key in step_keys if key in self.context}
+        params = {key: context[key] for key in step_keys if key in context}
         return params
 
-    async def run(self) -> None:
+    async def run(self) -> dict[str, Any]:
         """
         Executes the pipeline steps sequentially.
-        
-        Logs progress and execution details. Updates context with results from steps.
+
+        Starts from a copy of the initial context and merges each step's result
+        into it. Logs progress and execution details.
+
+        Returns:
+            dict: The final context of this run, also stored in `self.context`.
         """
-        from dataclasses import asdict
-        
+        context = dict(self.initial_context)
         logger.info(f"Running pipe: {self.name}")
         for idx, step in enumerate(self.steps):
             logger.info(f"Running step {idx + 1} of {len(self.steps)}")
-            result = await self.mediator.send(step(**self.context_to_params(step)))
+            result = await self.mediator.send(step(**self.context_to_params(step, context)))
             if result is not None:
                 if isinstance(result, dict):
-                    self.context.update(result)
+                    context.update(result)
                 elif is_dataclass(result) and not isinstance(result, type):
-                    self.context.update(asdict(result))
+                    context.update(asdict(result))
                 elif hasattr(result, "__dict__"):
-                    self.context.update(result.__dict__)
+                    context.update(result.__dict__)
                 elif hasattr(result, "__slots__"):
                     slots_dict = {
                         slot: getattr(result, slot)
                         for slot in result.__slots__
                         if hasattr(result, slot)
                     }
-                    self.context.update(slots_dict)
+                    context.update(slots_dict)
                 else:
                     raise PipelineError(
                         f"Step {step.__name__} returned an unsupported result type: {type(result).__name__}. "
@@ -109,3 +122,5 @@ class Pipe(ABC):
                     )
             logger.info(f"Step {idx + 1} completed.")
         logger.info(f"Pipe {self.name} completed.")
+        self.context = context
+        return context

@@ -11,7 +11,7 @@ from pyline.exceptions import PipelineError
 class Step1Command(Command):
     initial_val: int
 
-class Step1CommandHandler(CommandHandler):
+class Step1CommandHandler(CommandHandler[Step1Command]):
     async def handle(self, command: Step1Command) -> None:
         pass # Command returns nothing, modifies state in real app, but here we just pass
 
@@ -31,7 +31,7 @@ class Step2QueryHandler(QueryHandler):
 class Step3Command(Command):
     processed_val: int
 
-class Step3CommandHandler(CommandHandler):
+class Step3CommandHandler(CommandHandler[Step3Command]):
     async def handle(self, command: Step3Command) -> None:
         pass  # Dummy handler for Step 3
 
@@ -56,11 +56,11 @@ async def test_pipe_execution_success(mediator: HandlerMediator):
         mediator=mediator
     )
     
-    await pipe.run()
-    
-    assert context["initial_val"] == 5
-    assert "processed_val" in context
-    assert context["processed_val"] == 10
+    result = await pipe.run()
+
+    assert result == {"initial_val": 5, "processed_val": 10}
+    assert pipe.context == result
+    assert context == {"initial_val": 5}  # the caller's dict is not changed
 
 @pytest.mark.asyncio
 async def test_pipe_raises_pipeline_error_for_non_dataclass(mediator: HandlerMediator):
@@ -98,9 +98,9 @@ async def test_pipe_uses_default_mediator():
     
     context = {"val": 42}
     pipe = Pipe("DefaultMedPipe", context, [DefaultMedQuery])
-    await pipe.run()
-    
-    assert context["out"] == 42
+    result = await pipe.run()
+
+    assert result["out"] == 42
 
 
 @pytest.mark.asyncio
@@ -198,11 +198,11 @@ async def test_pipe_different_result_types(mediator: HandlerMediator):
     # Run pipeline with dict, slots, and standard __dict__ object
     context = {"val": 10}
     pipe = Pipe("ResultTypesPipe", context, [DictQuery, SlotsQuery, StandardQuery], mediator=mediator)
-    await pipe.run()
-    
-    assert context["dict_val"] == 11
-    assert context["slots_val"] == 12
-    assert context["dict_object_val"] == 13
+    result = await pipe.run()
+
+    assert result["dict_val"] == 11
+    assert result["slots_val"] == 12
+    assert result["dict_object_val"] == 13
     
     # Run pipeline with unsupported result type
     pipe_err = Pipe("ErrorPipe", {}, [UnsupportedQuery], mediator=mediator)
@@ -211,3 +211,82 @@ async def test_pipe_different_result_types(mediator: HandlerMediator):
     assert "returned an unsupported result type" in str(exc_info.value)
 
 
+@dataclass
+class IncrementQuery(Query[dict[str, int]]):
+    x: int
+
+
+class IncrementQueryHandler(QueryHandler[IncrementQuery, dict[str, int]]):
+    async def handle(self, query: IncrementQuery) -> dict[str, int]:
+        return {"x": query.x + 1}
+
+
+@pytest.fixture
+def increment_mediator() -> HandlerMediator:
+    m = HandlerMediator()
+    m.register_handler(IncrementQuery, IncrementQueryHandler())
+    return m
+
+
+@pytest.mark.asyncio
+async def test_pipe_runs_are_repeatable(increment_mediator: HandlerMediator):
+    pipe = Pipe("Twice", {"x": 1}, [IncrementQuery, IncrementQuery], mediator=increment_mediator)
+
+    assert await pipe.run() == {"x": 3}
+    assert await pipe.run() == {"x": 3}
+
+
+@pytest.mark.asyncio
+async def test_pipe_does_not_follow_later_changes_to_caller_dict(increment_mediator: HandlerMediator):
+    context = {"x": 1}
+    pipe = Pipe("Copy", context, [IncrementQuery], mediator=increment_mediator)
+    context["x"] = 100
+
+    assert await pipe.run() == {"x": 2}
+    assert context == {"x": 100}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_of_one_pipe_are_isolated():
+    import asyncio
+
+    @dataclass
+    class SlowIncrement(Query[dict[str, int]]):
+        x: int
+
+    class SlowIncrementHandler(QueryHandler[SlowIncrement, dict[str, int]]):
+        async def handle(self, query: SlowIncrement) -> dict[str, int]:
+            await asyncio.sleep(0)
+            return {"x": query.x + 1}
+
+    m = HandlerMediator()
+    m.register_handler(SlowIncrement, SlowIncrementHandler())
+    pipe = Pipe("Concurrent", {"x": 1}, [SlowIncrement, SlowIncrement], mediator=m)
+
+    assert await asyncio.gather(pipe.run(), pipe.run(), pipe.run()) == [{"x": 3}] * 3
+
+
+@pytest.mark.asyncio
+async def test_failed_run_keeps_last_finished_context(increment_mediator: HandlerMediator):
+    @dataclass
+    class NeedsY(Query[dict[str, int]]):
+        y: int
+
+    pipe = Pipe("Fails", {"x": 1}, [IncrementQuery, NeedsY], mediator=increment_mediator)
+    with pytest.raises(PipelineError):
+        await pipe.run()
+
+    assert pipe.context == {"x": 1}
+
+
+def test_pipe_is_not_abstract():
+    from abc import ABC
+    assert not issubclass(Pipe, ABC)
+
+
+
+def test_context_to_params_defaults_to_pipe_context(increment_mediator: HandlerMediator):
+    pipe = Pipe("Params", {"x": 7, "unused": 1}, [IncrementQuery], mediator=increment_mediator)
+
+    assert pipe.context_to_params(IncrementQuery) == {"x": 7}
+    assert pipe.context_to_params(IncrementQuery, {"x": 8}) == {"x": 8}

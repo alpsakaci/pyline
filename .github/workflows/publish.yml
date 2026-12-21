@@ -1,0 +1,54 @@
+name: Publish to PyPI
+
+# Runs when a version tag such as v4.0.0 is pushed. Uploads with PyPI trusted
+# publishing (OIDC): no API token is stored anywhere. One-time setup on PyPI:
+# project pyline-core > Publishing > add a GitHub publisher with
+# owner alpsakaci, repository pyline, workflow publish.yml, environment pypi.
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Build sdist and wheel
+      run: |
+        python -m pip install --upgrade pip build twine
+        python -m build
+        twine check --strict dist/*
+    - name: Check that the tag matches the package version
+      run: |
+        version=$(python -c "import sys; sys.path.insert(0, 'src'); import pyline; print(pyline.__version__)")
+        if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          echo "Tag $GITHUB_REF_NAME does not match package version $version" >&2
+          exit 1
+        fi
+    - uses: actions/upload-artifact@v4
+      with:
+        name: dist
+        path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyline-core/
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: dist
+        path: dist/
+    - uses: pypa/gh-action-pypi-publish@release/v1

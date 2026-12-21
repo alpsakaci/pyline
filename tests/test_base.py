@@ -1,6 +1,6 @@
 import pytest
 from pyline import Command, Query, QueryResult, CommandHandler, QueryHandler
-from pyline.exceptions import PyLineError, HandlerNotFoundError, PipelineError
+from pyline.exceptions import PyLineError, HandlerNotFoundError, IncompatibleHandlerError, PipelineError
 
 def test_cannot_instantiate_abstract_classes():
     with pytest.raises(TypeError):
@@ -26,3 +26,5 @@ async def test_abstract_methods_coverage():
 def test_exceptions_inheritance():
     assert issubclass(HandlerNotFoundError, PyLineError)
     assert issubclass(PipelineError, PyLineError)
+    assert issubclass(IncompatibleHandlerError, HandlerNotFoundError)
+    assert issubclass(IncompatibleHandlerError, TypeError)

@@ -2,6 +2,53 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.0.0] - 2026-12-21
+### Upgrading from 3.x
+Three changes can break existing code; everything else is additive:
+- `BaseEvent.occurred_on` is timezone-aware UTC: compare it with `datetime.now(timezone.utc)`, not `datetime.now()`.
+- `Pipe.run()` no longer changes the dict passed to `Pipe(...)`: read results from its return value or `pipe.context`.
+- `EventBus.publish` without a running event loop raises `EventBusError` instead of doing nothing.
+
+### Added
+- `UnitOfWork[T]` middleware: runs every `send` inside a unit of work opened by a `begin()` async context manager (for example SQLAlchemy `async_sessionmaker.begin`, which commits on success and rolls back on error). Handlers are created once and never receive the session; repositories receive the `UnitOfWork` and read `uow.current`. Nested sends join the outer unit; other tasks and threads (`EventBus` handlers, `asyncio.gather` children, `asyncio.to_thread`) cannot read it.
+- `NoActiveUnitOfWorkError`, raised by `UnitOfWork.current` outside a unit of work.
+- `EventBus.start()` opens a bus again after `shutdown()` (subscriptions are kept), and `EventBus.closed` tells whether it is shut down. Before, a shut-down bus, including the module-level `event_bus`, stayed closed for the life of the process.
+- `EventBusError` (a `PyLineError` and `RuntimeError`).
+- `examples/unit_of_work_usage.py`.
+- `IncompatibleHandlerError`, exported from `pyline`: a handler exists but cannot handle the message. It subclasses `HandlerNotFoundError` (raised for this case before) and `TypeError`, so existing `except` clauses keep working.
+
+### Changed
+- `CommandHandler` is now generic in the command type: `CommandHandler[TCommand]` (`TCommand` bound to `Command`), like `QueryHandler[TQuery, TResult]`. A handler can declare `async def handle(self, command: CreateUser) -> None` and pass `mypy --strict` without the Liskov override error or an `isinstance` check. Bare `class X(CommandHandler)` subclasses keep working unchanged.
+- `HandlerMediator.register_handler` binds the message type to the handler with overloads: `type[TCommand]` ↔ `CommandHandler[TCommand]`, `type[TQuery]` ↔ `QueryHandler[TQuery, TResult]`. A wrong pair such as `register_handler(CreateUser, GetUserHandler())` is now a type error, not a failure on the first `send`.
+- `register_handler` and `@register` raise `IncompatibleHandlerError` when a query handler's declared result type does not fit the query's (`QueryHandler[CountOrders, str]` for `CountOrders(Query[int])`). Subtypes and `X | None` are accepted; `Any`, type variables and special forms such as `Literal` are not checked.
+- `register_handler` and `@register` raise `IncompatibleHandlerError` (a `TypeError`) when a handler that declares its message type (`CommandHandler[X]` / `QueryHandler[X, R]`) is registered for a type that is not `X` or a subclass of `X`. Bare `CommandHandler`/`QueryHandler` subclasses are not checked. Pairing a command with a bare query handler (or the reverse) still fails on `send`, now with `IncompatibleHandlerError` naming the handler.
+- **Behaviour change:** `BaseEvent.occurred_on` now defaults to a timezone-aware UTC datetime (`datetime.now(timezone.utc)`) instead of naive local time, so events compare and serialize correctly across servers. Code that compares it with a naive datetime (for example `datetime.now()`) now gets `TypeError`; compare with `datetime.now(timezone.utc)`, or pass `occurred_on=` explicitly.
+- `Query` is covariant in its result type, so `await mediator.send(query)` type-checks where any result is accepted (inside an f-string, `print`, a variable typed `object`). Before, mypy reported `expected "Query[object]"`.
+- **Behaviour change:** `Pipe.run()` works on a copy of the initial context and returns the final context (it returned `None`). The dict passed to `Pipe(...)` is no longer changed, and running the same pipe again starts from the initial context instead of the previous run's results. `pipe.context` still holds the last finished run's context. Code that read results from the dict it passed in should use the return value (or `pipe.context`).
+- **Behaviour change:** `EventBus.publish` without a running event loop (synchronous code, another thread) raises `EventBusError` with a clear message, also when nobody subscribes. Before, it raised asyncio's `RuntimeError` only if a handler was subscribed, and silently did nothing otherwise. Publishing to a closed bus still only logs a warning.
+- `EventBus.wait_for_completion` uses `asyncio.get_running_loop()`, the recommended call inside coroutines, instead of `get_event_loop()`.
+- `HandlerNotFoundError` for a subclass of a registered command or query now names the base class that has a handler and says to register one for the subclass. Resolution stays by exact class (unchanged); the architecture page explains why it differs from the `EventBus`, which delivers to base-class subscribers.
+- `Pipe` no longer inherits from `ABC` (it had no abstract methods); subclassing still works.
+- Bumped package version to `4.0.0`: a major release, because of the behaviour changes marked above (`occurred_on`, `Pipe.run()`, `EventBus.publish` without a loop).
+
+### Packaging
+- Packaging moved from `setup.py` to PEP 621 `pyproject.toml` (setuptools); the version is defined once, as `pyline.__version__`.
+- `pyline.__version__` added.
+- Releases are published to PyPI from GitHub Actions on a `v*` tag with trusted publishing (OIDC); the workflow checks that the tag matches the version.
+- CI runs on Python 3.10 to 3.13 and checks `mypy --strict src`.
+
+### Tests
+- `tests/typecheck/` holds files checked with `mypy --strict` by `tests/test_typecheck.py`; `# E: <code>` marks the lines that must fail.
+
+### Documentation
+- Registration type checks in the usage guide.
+- README links to the docs, CONTRIBUTING and LICENSE are absolute GitHub URLs, so they work on the PyPI project page.
+- Message Resolution section on the architecture page: why the mediator resolves commands and queries by exact class while the `EventBus` delivers to base-class subscribers.
+- Architecture page, docs home and README no longer overstate guarantees: `EventBus` shutdown can cancel and the bus loses events on a crash, `Pipe` is untyped and not a transaction, and type checking covers the mediator path. Architecture page gained Middleware and Unit of Work sections.
+- Limits of `EventBus` (in-memory, fire-and-forget, errors only logged; use a transactional outbox for events that must not be lost) and of `Pipe` (untyped dict context) in the usage guide and README.
+- `occurred_on` is timezone-aware UTC.
+- README and usage guide examples use `CommandHandler[...]` and are fully annotated for `mypy --strict`.
+
 ## [3.4.0] - 2026-12-21
 ### Added
 - `HandlerMediator.has_handler(type)` and `HandlerMediator.registered_types()` to inspect registrations (for example to reject duplicates, which `register_handler` still silently replaces).

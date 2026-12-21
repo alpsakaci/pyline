@@ -16,7 +16,7 @@ class CreateOrderCommand(Command):
 
 
 @mediator.register(CreateOrderCommand)
-class CreateOrderCommandHandler(CommandHandler):
+class CreateOrderCommandHandler(CommandHandler[CreateOrderCommand]):
     async def handle(self, command: CreateOrderCommand) -> None:
         """Commands in CQRS typically do not return values (Return type is None)."""
         print(
@@ -71,7 +71,7 @@ class ProcessPaymentCommand(Command):
 
 
 @mediator.register(ProcessPaymentCommand)
-class ProcessPaymentCommandHandler(CommandHandler):
+class ProcessPaymentCommandHandler(CommandHandler[ProcessPaymentCommand]):
     async def handle(self, command: ProcessPaymentCommand) -> None:
         print(
             f"💳 Processing payment of ${command.total_amount} for Order #{command.order_id}"
@@ -105,11 +105,11 @@ async def main():
     )
 
     print(f"--- Starting Pipeline: {order_pipeline.name} ---")
-    await order_pipeline.run()
+    final_context = await order_pipeline.run()
     print("--- Pipeline Execution Finished ---\n")
 
     print("Final Context State:")
-    for key, value in order_pipeline.context.items():
+    for key, value in final_context.items():
         print(f"  {key}: {value}\n")
 
     # 3. Demonstrate PipelineError validation for missing parameters

@@ -9,6 +9,9 @@ This page provides an automatically generated reference of the PyLine Core API.
 ### Middleware
 ::: pyline.middleware.Middleware
 
+### Unit of Work
+::: pyline.unit_of_work.UnitOfWork
+
 ## Pipeline
 
 ::: pyline.pipe.Pipe
@@ -42,4 +45,7 @@ This page provides an automatically generated reference of the PyLine Core API.
 
 ::: pyline.exceptions.PyLineError
 ::: pyline.exceptions.HandlerNotFoundError
+::: pyline.exceptions.IncompatibleHandlerError
+::: pyline.exceptions.NoActiveUnitOfWorkError
+::: pyline.exceptions.EventBusError
 ::: pyline.exceptions.PipelineError

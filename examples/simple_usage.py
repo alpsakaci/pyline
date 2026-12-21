@@ -9,7 +9,7 @@ class CreateUserCommand(Command):
 
 
 @mediator.register(CreateUserCommand)
-class CreateUserCommandHandler(CommandHandler):
+class CreateUserCommandHandler(CommandHandler[CreateUserCommand]):
     async def handle(self, command: CreateUserCommand) -> None:
         print(f"Creating user: {command.name}")
         await asyncio.sleep(1)

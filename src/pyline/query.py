@@ -2,11 +2,18 @@ from abc import ABC, abstractmethod
 from typing import Any, Generic, TypeVar
 
 TResult = TypeVar("TResult")
+TResult_co = TypeVar("TResult_co", covariant=True)
 TQuery = TypeVar("TQuery", bound="Query[Any]")
 
 
-class Query(Generic[TResult], ABC):
-    """Abstract base class for all queries."""
+class Query(Generic[TResult_co], ABC):
+    """
+    Abstract base class for all queries.
+
+    `TResult_co` is the type the query's handler returns. It is covariant, so a
+    `Query[list[str]]` is also a `Query[object]`: `send` can be used where any
+    result is accepted, such as inside an f-string or `print`.
+    """
     pass
 
 

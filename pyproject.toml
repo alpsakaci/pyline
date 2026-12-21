@@ -1,3 +1,59 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyline-core"
+dynamic = ["version"]
+description = "Async mediator for Python: commands, queries, middleware, pipelines and an event bus"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Alp Sakaci", email = "alp@alpsakaci.com" }]
+keywords = ["mediator", "cqrs", "command", "query", "event-bus", "asyncio"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/alpsakaci/pyline"
+Repository = "https://github.com/alpsakaci/pyline"
+Changelog = "https://github.com/alpsakaci/pyline/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "mypy",
+    "black",
+    "mkdocs-material",
+    "mkdocstrings[python]",
+    "build",
+    "twine",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "pyline.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+pyline = ["py.typed"]
+
 [tool.black]
 line-length = 100
 target-version = ['py312']
