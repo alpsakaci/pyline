@@ -105,6 +105,42 @@ async def run():
 ```
 ```
 
+### Middleware
+
+Middlewares wrap every `send` call, for both commands and queries. Use them for cross-cutting concerns such as logging, transactions or caching. A middleware is any async callable taking the message and `call_next`:
+
+```python
+import time
+from pyline import Command, HandlerMediator
+
+async def logging_middleware(component, call_next):
+    started = time.perf_counter()
+    try:
+        return await call_next(component)
+    finally:
+        elapsed = (time.perf_counter() - started) * 1000
+        print(f"{type(component).__name__} took {elapsed:.1f} ms")
+
+class TransactionalMiddleware:
+    def __init__(self, unit_of_work):
+        self.unit_of_work = unit_of_work
+
+    async def __call__(self, component, call_next):
+        if not isinstance(component, Command):  # queries skip the transaction
+            return await call_next(component)
+        async with self.unit_of_work:
+            return await call_next(component)
+
+mediator = HandlerMediator(middlewares=[logging_middleware])
+mediator.add_middleware(TransactionalMiddleware(unit_of_work))
+```
+
+- **Order:** the first middleware is the outermost. Here logging runs first and measures the transaction too.
+- **Control:** a middleware can change the result, raise, or return without calling `call_next` (for example a cache hit).
+- **Errors:** `HandlerNotFoundError` for an unregistered message is raised before any middleware runs.
+
+`add_middleware` returns its argument, so it also works as a decorator: `@mediator.add_middleware`.
+
 ## 4. Advanced Pipelines
 
 Pipelines are the most powerful feature of PyLine. They allow you to chain multiple steps.

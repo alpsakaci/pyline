@@ -151,3 +151,130 @@ async def test_register_decorator_with_dependency_args(mediator: HandlerMediator
 
 
 
+
+
+# --- Middleware ---
+
+@pytest.mark.asyncio
+async def test_middlewares_run_in_registration_order_around_handler():
+    calls: list[str] = []
+
+    def make(name: str):
+        async def middleware(component, call_next):
+            calls.append(f"{name}:before")
+            result = await call_next(component)
+            calls.append(f"{name}:after")
+            return result
+        return middleware
+
+    class RecordingHandler(CommandHandler):
+        async def handle(self, command: DummyCommand) -> None:
+            calls.append("handler")
+
+    mediator = HandlerMediator(middlewares=[make("outer")])
+    mediator.add_middleware(make("inner"))
+    mediator.register_handler(DummyCommand, RecordingHandler())
+
+    await mediator.send(DummyCommand(data="x"))
+
+    assert calls == ["outer:before", "inner:before", "handler", "inner:after", "outer:after"]
+
+
+@pytest.mark.asyncio
+async def test_middleware_can_transform_query_result(mediator: HandlerMediator):
+    @mediator.add_middleware
+    async def upper(component, call_next):
+        result = await call_next(component)
+        return DummyQueryResult(res=result.res.upper())
+
+    mediator.register_handler(DummyQuery, DummyQueryHandler())
+
+    result = await mediator.send(DummyQuery(req="test"))
+
+    assert result.res == "REPLY TO TEST"
+
+
+@pytest.mark.asyncio
+async def test_middleware_can_short_circuit(mediator: HandlerMediator):
+    class FailingHandler(QueryHandler):
+        async def handle(self, query: DummyQuery) -> DummyQueryResult:
+            raise AssertionError("handler must not run")
+
+    async def cache(component, call_next):
+        return DummyQueryResult(res="cached")
+
+    mediator.add_middleware(cache)
+    mediator.register_handler(DummyQuery, FailingHandler())
+
+    result = await mediator.send(DummyQuery(req="test"))
+
+    assert result.res == "cached"
+
+
+@pytest.mark.asyncio
+async def test_middleware_sees_handler_exception(mediator: HandlerMediator):
+    seen: list[Exception] = []
+
+    class BoomHandler(CommandHandler):
+        async def handle(self, command: DummyCommand) -> None:
+            raise ValueError("boom")
+
+    class RollbackMiddleware:
+        async def __call__(self, component, next_step):
+            try:
+                return await next_step(component)
+            except ValueError as exc:
+                seen.append(exc)
+                raise
+
+    mediator.add_middleware(RollbackMiddleware())
+    mediator.register_handler(DummyCommand, BoomHandler())
+
+    with pytest.raises(ValueError, match="boom"):
+        await mediator.send(DummyCommand(data="x"))
+
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_middleware_can_filter_by_message_type(mediator: HandlerMediator):
+    seen: list[str] = []
+
+    async def commands_only(component, call_next):
+        if isinstance(component, Command):
+            seen.append(type(component).__name__)
+        return await call_next(component)
+
+    mediator.add_middleware(commands_only)
+    mediator.register_handler(DummyCommand, DummyCommandHandler())
+    mediator.register_handler(DummyQuery, DummyQueryHandler())
+
+    await mediator.send(DummyCommand(data="x"))
+    await mediator.send(DummyQuery(req="y"))
+
+    assert seen == ["DummyCommand"]
+
+
+@pytest.mark.asyncio
+async def test_unregistered_component_raises_before_middleware(mediator: HandlerMediator):
+    called = False
+
+    async def middleware(component, call_next):
+        nonlocal called
+        called = True
+        return await call_next(component)
+
+    mediator.add_middleware(middleware)
+
+    with pytest.raises(HandlerNotFoundError, match="No handler registered for UnregisteredCommand"):
+        await mediator.send(UnregisteredCommand())
+
+    assert called is False
+
+
+def test_add_middleware_returns_middleware(mediator: HandlerMediator):
+    async def middleware(component, call_next):
+        return await call_next(component)
+
+    assert mediator.add_middleware(middleware) is middleware
+    assert mediator.middlewares == [middleware]

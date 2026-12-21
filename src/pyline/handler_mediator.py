@@ -1,6 +1,7 @@
-from typing import Any, overload, TypeVar
+from typing import Any, Iterable, overload, TypeVar
 from pyline import Command, Query, CommandHandler, QueryHandler
 from .exceptions import HandlerNotFoundError
+from .middleware import CallNext, Message, Middleware
 
 TResult = TypeVar("TResult")
 
@@ -10,10 +11,31 @@ class HandlerMediator:
     Mediator component that manages the registration and resolution of handlers.
     
     Acts as a central registry where Commands and Queries are mapped to their
-    respective Handlers.
+    respective Handlers. Every `send` call passes through the registered
+    middlewares before reaching the handler.
+
+    Args:
+        middlewares: Middlewares to wrap every `send` call with. The first one
+            is the outermost: it runs first before the handler and last after it.
     """
-    def __init__(self) -> None:
+    def __init__(self, middlewares: Iterable[Middleware] = ()) -> None:
         self.handlers: dict[type[Command | Query[Any]], CommandHandler | QueryHandler[Any, Any]] = {}
+        self.middlewares: list[Middleware] = list(middlewares)
+
+    def add_middleware(self, middleware: Middleware) -> Middleware:
+        """
+        Appends a middleware to the chain, inside the ones already added.
+
+        Returns the middleware unchanged, so it can be used as a decorator.
+
+        Args:
+            middleware (Middleware): The middleware to add.
+
+        Returns:
+            The given middleware.
+        """
+        self.middlewares.append(middleware)
+        return middleware
 
     def register_handler(
         self,
@@ -67,15 +89,32 @@ class HandlerMediator:
             The result of the handler execution.
 
         Raises:
-            HandlerNotFoundError: If no handler is registered for the component type.
+            HandlerNotFoundError: If no handler is registered for the component
+                type. Raised before any middleware runs.
         """
+        self._resolve(component)
+        call_next: CallNext = self._dispatch
+        for middleware in reversed(self.middlewares):
+            call_next = _link(middleware, call_next)
+        return await call_next(component)
+
+    def _resolve(self, component: Message) -> CommandHandler | QueryHandler[Any, Any]:
         try:
-            handler = self.handlers[component.__class__]
+            return self.handlers[component.__class__]
         except KeyError:
             raise HandlerNotFoundError(f"No handler registered for {component.__class__.__name__}")
+
+    async def _dispatch(self, component: Message) -> Any:
+        handler = self._resolve(component)
         if isinstance(component, Command) and isinstance(handler, CommandHandler):
             return await handler.handle(component)
         if isinstance(component, Query) and isinstance(handler, QueryHandler):
             return await handler.handle(component)
         raise HandlerNotFoundError(f"Incompatible handler for {component.__class__.__name__}")
-        
+
+
+def _link(middleware: Middleware, call_next: CallNext) -> CallNext:
+    """Binds a middleware to the rest of the chain."""
+    async def step(component: Message) -> Any:
+        return await middleware(component, call_next)
+    return step

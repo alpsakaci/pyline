@@ -6,6 +6,9 @@ This page provides an automatically generated reference of the PyLine Core API.
 
 ::: pyline.handler_mediator.HandlerMediator
 
+### Middleware
+::: pyline.middleware.Middleware
+
 ## Pipeline
 
 ::: pyline.pipe.Pipe

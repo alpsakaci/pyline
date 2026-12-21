@@ -10,6 +10,7 @@ A lightweight Python framework for implementing the Command Query Responsibility
 
 - **CQRS Implementation**: Strong separation between Commands (write) and Queries (read).
 - **Mediator Pattern**: Decouple components with a centralized handler registration.
+- **Middleware**: Wrap every command and query with logging, transactions or caching.
 - **Pipeline Orchestration**: Execute sequences of steps with a shared context, robust output type mapping, and automatic parameter validation.
 - **Event-Driven Architecture**: Powerful background `EventBus` with Publish/Subscribe, subclass event propagation, and graceful shutdown.
 - **Type-Safe**: Modern Python type hints with generic queries and `@overload` support for superior developer experience.
@@ -61,6 +62,20 @@ async def main():
     # mediator.send knows GetUserQuery returns a dict
     user = await mediator.send(GetUserQuery(name="Alp"))
     print(user)
+```
+
+### 3. Add Middleware
+
+Wrap every `send` call with cross-cutting logic (logging, transactions, caching). The first middleware is the outermost:
+
+```python
+async def logging_middleware(component, call_next):
+    print(f"-> {type(component).__name__}")
+    result = await call_next(component)
+    print(f"<- {type(component).__name__}")
+    return result
+
+mediator.add_middleware(logging_middleware)
 ```
 
 ## Advanced: Pipeline Orchestration

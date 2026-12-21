@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.3.0] - 2026-12-21
+### Added
+- Middleware support for `HandlerMediator`: pass `middlewares=[...]` to the constructor or call `add_middleware()` (also usable as a decorator). Middlewares are async callables `(component, call_next)` that wrap every `send` call for commands and queries, in registration order (first is outermost).
+- `Middleware` protocol and `CallNext` type exported from `pyline`.
+
+### Changed
+- Bumped package version to `3.3.0`.
+
 ## [3.2.0] - 2026-07-30
 ### Added
 - Dependency injection support in `@mediator.register(*args, **kwargs)` decorator, allowing arguments to be passed directly to handler constructors during registration.
