@@ -2,7 +2,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="pyline-core",
-    version="3.3.0",
+    version="3.4.0",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
     author="Alp Sakaci",

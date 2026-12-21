@@ -278,3 +278,28 @@ def test_add_middleware_returns_middleware(mediator: HandlerMediator):
 
     assert mediator.add_middleware(middleware) is middleware
     assert mediator.middlewares == [middleware]
+
+
+def test_has_handler(mediator: HandlerMediator):
+    assert not mediator.has_handler(DummyCommand)
+    mediator.register_handler(DummyCommand, DummyCommandHandler())
+    assert mediator.has_handler(DummyCommand)
+    assert not mediator.has_handler(DummyQuery)
+
+
+def test_registered_types_in_registration_order(mediator: HandlerMediator):
+    mediator.register_handler(DummyQuery, DummyQueryHandler())
+    mediator.register_handler(DummyCommand, DummyCommandHandler())
+
+    types = mediator.registered_types()
+    assert types == [DummyQuery, DummyCommand]
+
+    types.clear()
+    assert mediator.registered_types() == [DummyQuery, DummyCommand]
+
+
+def test_public_api_is_exported():
+    import pyline
+
+    for name in pyline.__all__:
+        assert hasattr(pyline, name), name

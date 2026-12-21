@@ -93,6 +93,29 @@ mediator.register_handler(RegisterUserCommand, RegisterUserHandler(repository=us
 mediator.register_handler(GetUserQuery, GetUserHandler())
 ```
 
+### Your Own Mediator Instance
+
+`from pyline import mediator` is a module-level instance shared by the whole process; it stays for small scripts and backward compatibility. Applications should create their own `HandlerMediator` in one place (the composition root) and pass it on:
+
+- **Isolation:** each test builds a fresh mediator, so registrations and middlewares never leak between tests.
+- **Separate chains:** middlewares belong to an instance, so commands and queries can use different chains (for example a transaction only around commands) with two mediators.
+- **Inspection:** `has_handler(SomeCommand)` and `registered_types()` tell what is registered. `register_handler` silently replaces an existing handler; check `has_handler` first if a duplicate registration should be an error.
+
+```python
+from pyline import HandlerMediator
+
+def build_mediator(user_repo: UserRepository) -> HandlerMediator:
+    mediator = HandlerMediator(middlewares=[logging_middleware])
+    for message, handler in [
+        (RegisterUserCommand, RegisterUserHandler(repository=user_repo)),
+        (GetUserQuery, GetUserHandler()),
+    ]:
+        if mediator.has_handler(message):
+            raise RuntimeError(f"{message.__name__} is registered twice")
+        mediator.register_handler(message, handler)
+    return mediator
+```
+
 ### Execution
 
 ```python

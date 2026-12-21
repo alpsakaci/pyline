@@ -51,6 +51,30 @@ class HandlerMediator:
         """
         self.handlers[component] = handler
 
+    def has_handler(self, component: type[Command | Query[Any]]) -> bool:
+        """
+        Tells whether a handler is registered for a command or query type.
+
+        Useful for rejecting duplicate registrations, which `register_handler`
+        silently replaces.
+
+        Args:
+            component (type[Command | Query]): The class of the command or query.
+
+        Returns:
+            True if a handler is registered for exactly this type.
+        """
+        return component in self.handlers
+
+    def registered_types(self) -> list[type[Command | Query[Any]]]:
+        """
+        Lists the command and query types that have a handler, in registration order.
+
+        Returns:
+            A new list; changing it does not affect the mediator.
+        """
+        return list(self.handlers)
+
     def register(self, component: type[Command | Query[Any]], *args: Any, **kwargs: Any) -> Any:
         """
         A decorator to register a handler for a specific command or query type.

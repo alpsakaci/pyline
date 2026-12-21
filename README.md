@@ -78,6 +78,10 @@ async def logging_middleware(component, call_next):
 mediator.add_middleware(logging_middleware)
 ```
 
+### 4. Use Your Own Mediator in Applications
+
+The module-level `mediator` is handy for scripts. In an application, create a `HandlerMediator()` in your composition root instead: tests get a fresh, isolated instance and middlewares stay scoped to it. `has_handler()` and `registered_types()` show what is registered. See [docs/usage.md](docs/usage.md#your-own-mediator-instance).
+
 ## Advanced: Pipeline Orchestration
 
 Chain multiple commands and queries into a single workflow with shared context. Results from steps (dicts, dataclasses, objects with `__dict__` or `__slots__`) are automatically mapped and merged back into the context:

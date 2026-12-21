@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.4.0] - 2026-12-21
+### Added
+- `HandlerMediator.has_handler(type)` and `HandlerMediator.registered_types()` to inspect registrations (for example to reject duplicates, which `register_handler` still silently replaces).
+- `__all__` in the `pyline` package, so type checkers in strict mode (`mypy --strict`, no implicit re-export) accept `from pyline import Command, ...`.
+- `Message`, `PyLineError`, `HandlerNotFoundError` and `PipelineError` exported from `pyline`.
+
+### Documentation
+- Using your own `HandlerMediator` instance in applications instead of the module-level `mediator`.
+
 ## [3.3.0] - 2026-12-21
 ### Added
 - Middleware support for `HandlerMediator`: pass `middlewares=[...]` to the constructor or call `add_middleware()` (also usable as a decorator). Middlewares are async callables `(component, call_next)` that wrap every `send` call for commands and queries, in registration order (first is outermost).
