@@ -46,6 +46,8 @@ not_a_str: int = Registered().extra()  # E: assignment
 mediator.add_handler(object())  # E: arg-type
 
 
-@mediator.handler
-class NotAHandler:  # E: type-var
+class NotAHandler:
     pass
+
+
+mediator.handler(NotAHandler)  # E: type-var
