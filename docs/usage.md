@@ -587,7 +587,8 @@ assert shipping.shipped == [1, 3]
 What the outbox guarantees, and what it asks of you:
 
 - **At least once.** An event is marked dispatched only after all of its handlers succeeded. If one fails, the event stays pending and is delivered again, to all of its handlers, on a later pass; so is an event whose process stopped before `mark_dispatched`. Handlers must be idempotent; `event.event_id` is a natural key.
-- **In order, one at a time.** The relay delivers events in the order `pending` returns them and stops a pass at the first failure. An event that always fails is retried every `interval`: send it to `on_error` and have your store skip it after a number of attempts.
+- **Mostly in order, one at a time.** The relay delivers a batch in the order `pending` returns it, one event after another. A failed event stays pending while the rest of the batch goes on, and the relay reads no further batch until its next pass; so a retried event arrives after later ones, and handlers must not rely on strict order.
+- **Events that always fail** are retried on every pass and take a place in each batch; a full batch of them stops the outbox. Count failures in `on_error` (or in the store) and have `pending` skip an event after a number of attempts, moving it aside for a person to look at.
 - **Several processes.** Each process may run a relay; make `pending` claim its rows (for example `SELECT ... FOR UPDATE SKIP LOCKED`) or run the relay in one process only.
 - **Events outside a unit** (published before any `send`, or from an event handler with no `UnitOfWork` middleware) are not stored: they are dispatched at once, in memory.
 - For tests, `InMemoryOutboxStore` keeps events in a list. It takes no part in transactions, so it is not durable.
