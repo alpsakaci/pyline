@@ -1,5 +1,6 @@
 from typing import Any, Awaitable, Callable, Protocol
 
+from .base_event import BaseEvent
 from .command import Command
 from .query import Query
 
@@ -21,7 +22,8 @@ class Middleware(Protocol):
     only one of them.
 
     Any async callable with this signature works: a plain `async def`
-    function or an object with an async `__call__`.
+    function or an object with an async `__call__`. The parameters are
+    positional, so they may have any names (`message`, `next_`, ...).
 
     Example:
         ```python
@@ -33,4 +35,30 @@ class Middleware(Protocol):
         ```
     """
 
-    def __call__(self, component: Message, call_next: CallNext) -> Awaitable[Any]: ...
+    def __call__(self, component: Message, call_next: CallNext, /) -> Awaitable[Any]: ...
+
+
+EventCallNext = Callable[[BaseEvent], Awaitable[None]]
+"""Runs the rest of an event chain (the next event middleware, finally the event handler)."""
+
+
+class EventMiddleware(Protocol):
+    """
+    A step that wraps every event handler run on an `EventBus`.
+
+    The same shape as `Middleware`, for events: it receives the event and
+    `call_next`, and runs once around each handler that receives the event,
+    in that handler's background task. Use it for logging, metrics, tracing,
+    or a transaction per handler (`UnitOfWork` is both a `Middleware` and an
+    `EventMiddleware`). An error it raises is handled like a handler error:
+    logged and passed to the bus's `on_error`.
+
+    Example:
+        ```python
+        async def log_events(event, call_next):
+            print(f"handling {type(event).__name__}")
+            await call_next(event)
+        ```
+    """
+
+    def __call__(self, event: BaseEvent, call_next: EventCallNext, /) -> Awaitable[Any]: ...

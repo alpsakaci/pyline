@@ -1,4 +1,4 @@
-.PHONY: test lint docs clean
+.PHONY: test lint docs docs-test serve-docs clean
 
 test:
 	./venv/bin/pytest
@@ -9,6 +9,9 @@ lint:
 
 docs:
 	./venv/bin/mkdocs build --strict
+
+docs-test:
+	./venv/bin/pytest tests/test_docs.py -o addopts=""
 
 serve-docs:
 	./venv/bin/mkdocs serve

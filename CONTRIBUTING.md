@@ -14,6 +14,16 @@ Thank you for your interest in contributing to PyLine!
 - **Typing**: All core logic must pass `mypy --strict src`. Typing behaviour that must fail (wrong handler pairings and similar) is covered by files in `tests/typecheck/`. The examples must pass too: `MYPYPATH=src mypy --strict examples` (`make lint` runs both).
 - **Testing**: Maintain 100% code coverage. Run tests with `pytest`.
 
+## Documentation
+
+The docs site is built with MkDocs from `docs/` and deployed to GitHub Pages on every push to `main`.
+
+- `make docs` builds it with `--strict` (broken links and API references fail); `make serve-docs` serves it at http://127.0.0.1:8000 with live reload.
+- **Examples are tested.** `tests/test_docs.py` joins the ```` ```python ```` blocks of `README.md` and each page in `docs/`, in order, into one module that must pass `mypy --strict` and run. A page marked `<!-- docs-test: pytest -->` runs with pytest instead. Write examples that build on the earlier blocks of the same page and run without network or database.
+- A block that cannot run (it needs a database or a web framework, or shows code that fails on purpose) is preceded by `<!-- docs-test: skip (reason) -->`; the reason is required. Check such blocks by hand and say how in the page.
+- The API reference is generated from docstrings (Google style: `Args:`, `Returns:`, `Raises:`). Public classes, functions and type aliases need one.
+- Write plainly: say what something does and when to use it; link to the [Errors and Logging](https://alpsakaci.github.io/pyline/errors/) page rather than repeating it.
+
 ## Pull Request Process
 
 1. Ensure all tests pass.

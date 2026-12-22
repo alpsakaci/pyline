@@ -1,11 +1,14 @@
 import asyncio
 import inspect
 import logging
-from typing import Any, Awaitable, Callable, Dict, List, Type, get_origin
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Type
 from .base_event import BaseEvent
 from .event_handler import EventHandler, TEvent
 from .exceptions import EventBusError, IncompatibleHandlerError
-from .handler_mediator import _generic_args
+from .middleware import EventCallNext, EventMiddleware
+from .outbox import OutboxStore
+from .unit_of_work import UnitOfWork
+from ._generics import declared_message_type
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +32,58 @@ class EventBus:
         on_error: Called when an event handler raises, after the error is
             logged: to count failures, alert, or store the event for a retry.
             An error raised by `on_error` itself is logged too.
+        middlewares: Event middlewares wrapped around every handler run. The
+            first one is the outermost.
+        unit_of_work: When given, an event published inside one of its units
+            (from a handler run by `HandlerMediator.send`) is held until the
+            unit commits and dropped if it rolls back, so handlers never react
+            to changes that did not happen. Outside a unit, events are
+            dispatched at once.
+        outbox: With `unit_of_work`, an event published inside a unit is
+            written to this store inside the same transaction, just before
+            it commits, instead of being dispatched; an `OutboxRelay`
+            delivers it. Events survive a crash between commit and delivery.
+            Outside a unit, events are dispatched at once.
+
+    Raises:
+        ValueError: If `outbox` is given without `unit_of_work`.
     """
-    def __init__(self, on_error: EventErrorHandler | None = None) -> None:
+    def __init__(
+        self,
+        on_error: EventErrorHandler | None = None,
+        *,
+        middlewares: Iterable[EventMiddleware] = (),
+        unit_of_work: UnitOfWork[Any] | None = None,
+        outbox: OutboxStore | None = None,
+    ) -> None:
+        if outbox is not None and unit_of_work is None:
+            raise ValueError(
+                "EventBus(outbox=...) needs unit_of_work=...: events are written to the "
+                "outbox inside the unit of work's transaction"
+            )
         self._subscribers: Dict[Type[BaseEvent], List[EventHandler[Any]]] = {}
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._is_shutting_down: bool = False
         self.on_error: EventErrorHandler | None = on_error
+        self.middlewares: list[EventMiddleware] = list(middlewares)
+        self.unit_of_work: UnitOfWork[Any] | None = unit_of_work
+        self.outbox: OutboxStore | None = outbox
+        self._outbox_signal: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+
+    def add_middleware(self, middleware: EventMiddleware) -> EventMiddleware:
+        """
+        Appends an event middleware to the chain, inside the ones already added.
+
+        Returns the middleware unchanged, so it can be used as a decorator.
+
+        Args:
+            middleware (EventMiddleware): The middleware to add.
+
+        Returns:
+            The given middleware.
+        """
+        self.middlewares.append(middleware)
+        return middleware
 
     @property
     def closed(self) -> bool:
@@ -66,9 +115,8 @@ class EventBus:
                 handles (for example `EventHandler[UserCreated]`) and
                 `event_type` is not that type or a subclass of it.
         """
-        handler_args = _generic_args(type(handler), (EventHandler,))
-        declared = (get_origin(handler_args[0]) or handler_args[0]) if handler_args else None
-        if isinstance(declared, type) and not issubclass(event_type, declared):
+        declared = declared_message_type(handler, (EventHandler,))
+        if declared is not None and not issubclass(event_type, declared):
             raise IncompatibleHandlerError(
                 f"{type(handler).__name__} handles {declared.__name__}, "
                 f"cannot be subscribed to {event_type.__name__}"
@@ -101,6 +149,11 @@ class EventBus:
         Publishes an event to all registered subscribers in the background.
         Supports triggering handlers subscribed to parent classes of the event.
 
+        With a `unit_of_work`, an event published inside one of its units is
+        dispatched after the unit commits (and dropped if it rolls back); with
+        an `outbox` as well, it is written to the outbox before the commit and
+        delivered by an `OutboxRelay`.
+
         Args:
             event (BaseEvent): The event instance to publish.
 
@@ -121,18 +174,89 @@ class EventBus:
                 "Call publish from async code running on the event loop."
             ) from None
 
-        event_type = type(event)
-        handlers_to_run = []
-        seen_handlers = set()
+        unit = self.unit_of_work
+        if unit is not None and unit.active:
+            outbox = self.outbox
+            if outbox is not None:
+                unit.before_commit(lambda: outbox.add(event))
+                unit.after_commit(lambda: self._outbox_committed().set())
+            else:
+                unit.after_commit(lambda: self._dispatch(event))
+            return
+        self._dispatch(event)
 
+    async def deliver(self, event: BaseEvent) -> bool:
+        """
+        Runs every handler subscribed to the event and waits for them.
+
+        Handlers run concurrently, each in its own task and through the
+        event middlewares, as with `publish`; errors are logged and passed to
+        `on_error` the same way. Used by `OutboxRelay`; also useful to
+        replay an event.
+
+        Args:
+            event (BaseEvent): The event to deliver.
+
+        Returns:
+            True if every handler succeeded (or none is subscribed); False if
+            one raised or the bus is closed (nothing runs then).
+        """
+        if self._is_shutting_down:
+            logger.warning(f"Event {event.__class__.__name__} not delivered. EventBus is shutting down.")
+            return False
+        results = await asyncio.gather(
+            *(self._run_handler(handler, event) for handler in self._handlers_for(event))
+        )
+        return all(results)
+
+    async def wait_for_outbox(self, timeout: float | None = None) -> bool:
+        """
+        Waits until a unit of work that wrote events to the outbox commits.
+
+        A commit that happened since the last call counts, so none is missed.
+        Used by `OutboxRelay.run` to deliver events without waiting for its
+        next pass.
+
+        Args:
+            timeout (float, optional): Seconds to wait at most.
+
+        Returns:
+            True if such a commit happened, False on timeout.
+        """
+        committed = self._outbox_committed()
+        try:
+            await asyncio.wait_for(committed.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        committed.clear()
+        return True
+
+    def _outbox_committed(self) -> asyncio.Event:
+        """The running loop's signal for outbox commits (an asyncio.Event is bound to one loop)."""
+        loop = asyncio.get_running_loop()
+        if self._outbox_signal is None or self._outbox_signal[0] is not loop:
+            self._outbox_signal = (loop, asyncio.Event())
+        return self._outbox_signal[1]
+
+    def _handlers_for(self, event: BaseEvent) -> list[EventHandler[Any]]:
+        """The handlers subscribed to the event's class or a base of it, each once."""
+        event_type = type(event)
+        handlers_to_run: list[EventHandler[Any]] = []
         for registered_type, handlers in self._subscribers.items():
             if issubclass(event_type, registered_type):
                 for handler in handlers:
-                    if handler not in seen_handlers:
-                        seen_handlers.add(handler)
+                    if handler not in handlers_to_run:
                         handlers_to_run.append(handler)
+        return handlers_to_run
 
-        for handler in handlers_to_run:
+    def _dispatch(self, event: BaseEvent) -> None:
+        """Starts one background task per handler subscribed to the event."""
+        if self._is_shutting_down:
+            logger.warning(f"Event {event.__class__.__name__} ignored. EventBus is shutting down.")
+            return
+
+        loop = asyncio.get_running_loop()
+        for handler in self._handlers_for(event):
             task = loop.create_task(self._run_handler(handler, event))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
@@ -192,19 +316,24 @@ class EventBus:
         else:
             logger.info("All background tasks completed gracefully.")
 
-    async def _run_handler(self, handler: EventHandler[Any], event: BaseEvent) -> None:
+    async def _run_handler(self, handler: EventHandler[Any], event: BaseEvent) -> bool:
         """
         Executes a single handler and catches potential errors to prevent 
         the event loop from crashing. Errors are logged, then passed to
-        `on_error`.
+        `on_error`. Returns whether the handler succeeded.
         """
+        call_next: EventCallNext = handler.handle
+        for middleware in reversed(self.middlewares):
+            call_next = _link(middleware, call_next)
         try:
             logger.debug(f"Executing handler {handler.__class__.__name__} for event {event.__class__.__name__}")
-            await handler.handle(event)
+            await call_next(event)
         except Exception as e:
             logger.error(f"Error in event handler {handler.__class__.__name__}: {str(e)}", exc_info=True)
             if self.on_error is not None:
                 await self._report(self.on_error, event, handler, e)
+            return False
+        return True
 
     @staticmethod
     async def _report(
@@ -220,3 +349,10 @@ class EventBus:
                 f"from {handler.__class__.__name__}",
                 exc_info=True,
             )
+
+
+def _link(middleware: EventMiddleware, call_next: EventCallNext) -> EventCallNext:
+    """Binds an event middleware to the rest of the chain."""
+    async def step(event: BaseEvent) -> None:
+        await middleware(event, call_next)
+    return step

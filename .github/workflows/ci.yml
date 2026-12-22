@@ -33,3 +33,17 @@ jobs:
       run: MYPYPATH=src mypy --strict examples
     - name: Run the examples
       run: for f in examples/*.py; do python "$f" > /dev/null; done
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install MkDocs
+      run: |
+        python -m pip install --upgrade pip
+        pip install . "mkdocs>=1.6,<2" mkdocs-material "mkdocstrings[python]"
+    - name: Build the docs (strict)
+      run: mkdocs build --strict

@@ -49,6 +49,8 @@ class UserRepository:
 
     async def add(self, name: str) -> None:
         self.uow.current.pending.append(name)
+        # Runs only if this unit commits, after the commit.
+        self.uow.after_commit(lambda: print(f"  after commit: welcome email to {name}"))
 
     async def all(self) -> list[str]:
         return [*self.db.users, *self.uow.current.pending]

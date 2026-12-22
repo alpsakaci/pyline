@@ -102,6 +102,7 @@ async def main() -> None:
             CalculateTotalQuery,
             ProcessPaymentCommand,
         ],
+        mediator=mediator,
     )
 
     print(f"--- Starting Pipeline: {order_pipeline.name} ---")
@@ -119,6 +120,7 @@ async def main() -> None:
         name="Invalid Pipeline",
         context=bad_context,
         steps=[CreateOrderCommand],
+        mediator=mediator,
     )
     try:
         await invalid_pipeline.run()

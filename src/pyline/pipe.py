@@ -1,3 +1,4 @@
+import warnings
 from dataclasses import MISSING, asdict, fields, is_dataclass
 from typing import Any
 from .command import Command
@@ -37,9 +38,10 @@ class Pipe:
                 to the given dict do not affect the pipe, and runs do not
                 change it.
             steps (list[Command | Query]): List of Command/Query classes (not instances) to execute.
-            mediator (HandlerMediator, optional): The mediator instance to use.
-                Defaults to the module-level `pyline.mediator`; applications
-                should pass their own.
+            mediator (HandlerMediator): The mediator the steps' handlers are
+                registered on. Omitting it falls back to the module-level
+                `pyline.mediator` and is deprecated: it emits a
+                `DeprecationWarning`, and 5.0 will require it.
         """
         self.initial_context: dict[str, Any] = dict(context)
         self.context: dict[str, Any] = dict(context)
@@ -47,6 +49,12 @@ class Pipe:
         self.name: str = name
         self.steps: list[type[Command | Query[Any]]] = steps
         if mediator is None:
+            warnings.warn(
+                "Pipe without mediator= uses the module-level pyline.mediator; pass the "
+                "mediator the steps are registered on. The default will be removed in 5.0.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
             # Imported here: the package creates the module-level mediator
             # after importing this module.
             from . import mediator as default_mediator

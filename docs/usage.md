@@ -1,17 +1,18 @@
 # Usage Guide
 
-This guide covers everything from basic setup to advanced pipeline orchestration.
+This guide walks through every part of PyLine Core, from messages to pipelines and events. The examples build on each other, like one program read from top to bottom, and they are run and type-checked with `mypy --strict` on every change. New to PyLine? Start with [Getting Started](getting-started.md).
 
 ## 1. Defining Your Messages
 
-Messages are simple `dataclasses` that represent an intent.
+Messages are `dataclasses` that describe an intent.
 
 ### Commands
-Commands represent an action that changes state. They typically do not return a value.
+Commands represent an action that changes state. Their handlers return nothing.
 
 ```python
-from pyline import Command
 from dataclasses import dataclass
+
+from pyline import Command
 
 @dataclass
 class RegisterUserCommand(Command):
@@ -20,10 +21,9 @@ class RegisterUserCommand(Command):
 ```
 
 ### Queries
-Queries represent a request for information. They must return a result of a specific type by inheriting from `Query[TResult]`.
+Queries ask for information. A query declares its result type by inheriting from `Query[TResult]`, and `send` returns that type.
 
 ```python
-from dataclasses import dataclass
 from typing import Any
 
 from pyline import Query
@@ -35,69 +35,87 @@ class GetUserQuery(Query[dict[str, Any]]):
 
 ## 2. Implementing Handlers
 
-Handlers contain the actual business logic. Command handlers inherit from `CommandHandler[TCommand]` and query handlers from `QueryHandler[TQuery, TResult]`, so `handle` takes the concrete message type and passes `mypy --strict` without `isinstance` checks. A bare `CommandHandler` subclass still works, but its `handle` must then accept any `Command`.
+Handlers contain the business logic. Command handlers inherit from `CommandHandler[TCommand]` and query handlers from `QueryHandler[TQuery, TResult]`, so `handle` takes the concrete message type and passes `mypy --strict` without `isinstance` checks. A bare `CommandHandler` subclass still works, but its `handle` must then accept any `Command`.
+
+Handlers are created once and get their dependencies in the constructor. The repository below keeps users in memory so the examples run anywhere:
 
 ```python
 from pyline import CommandHandler, QueryHandler
 
+class UserRepository:
+    def __init__(self) -> None:
+        self.users: dict[int, dict[str, Any]] = {}
+
+    async def add(self, username: str, email: str) -> int:
+        user_id = len(self.users) + 1
+        self.users[user_id] = {"id": user_id, "username": username, "email": email}
+        return user_id
+
+    async def find_id(self, username: str) -> int:
+        for user_id, user in self.users.items():
+            if user["username"] == username:
+                return user_id
+        raise KeyError(username)
+
+    async def get(self, user_id: int) -> dict[str, Any]:
+        return self.users[user_id]
+
+
 class RegisterUserHandler(CommandHandler[RegisterUserCommand]):
+    def __init__(self, users: UserRepository) -> None:
+        self.users = users
+
     async def handle(self, command: RegisterUserCommand) -> None:
-        # DB logic here...
-        print(f"User {command.username} registered.")
+        await self.users.add(command.username, command.email)
+
 
 class GetUserHandler(QueryHandler[GetUserQuery, dict[str, Any]]):
+    def __init__(self, users: UserRepository) -> None:
+        self.users = users
+
     async def handle(self, query: GetUserQuery) -> dict[str, Any]:
-        # DB retrieval here...
-        return {"id": query.user_id, "username": "alp"}
+        return await self.users.get(query.user_id)
 ```
 
 ## 3. Using the Mediator
 
-The mediator is the bridge between your messages and handlers. You can register handlers either by decorating them with `@mediator.register` or registering them manually.
+The mediator connects messages to handlers. Create a `HandlerMediator` and register one handler per message type.
 
-### Decorator Registration (Recommended)
-
-```python
-from pyline import mediator
-
-@mediator.register(RegisterUserCommand)
-class RegisterUserHandler(CommandHandler[RegisterUserCommand]):
-    async def handle(self, command: RegisterUserCommand) -> None:
-        pass
-
-@mediator.register(GetUserQuery)
-class GetUserHandler(QueryHandler[GetUserQuery, dict[str, Any]]):
-    async def handle(self, query: GetUserQuery) -> dict[str, Any]:
-        return {"id": query.user_id}
-```
-
-### Dependency Injection via Decorator
-
-Dependencies (such as repositories, services, or configurations) can be passed directly into `@mediator.register(...)` as positional or keyword arguments. They will be passed to the handler's constructor:
+### Registering Handlers
 
 ```python
-user_repo = UserRepository()
+from pyline import HandlerMediator
 
-@mediator.register(RegisterUserCommand, repository=user_repo)
-class RegisterUserHandler(CommandHandler[RegisterUserCommand]):
-    def __init__(self, repository: UserRepository) -> None:
-        self.repository = repository
-
-    async def handle(self, command: RegisterUserCommand) -> None:
-        await self.repository.save(command.username, command.email)
+users = UserRepository()
+mediator = HandlerMediator()
+mediator.register_handler(RegisterUserCommand, RegisterUserHandler(users))
+mediator.register_handler(GetUserQuery, GetUserHandler(users))
 ```
 
-### Manual Registration
-
-```python
-user_repo = UserRepository()
-mediator.register_handler(RegisterUserCommand, RegisterUserHandler(repository=user_repo))
-mediator.register_handler(GetUserQuery, GetUserHandler())
-```
-
-The message type and the handler are bound together. Type checkers reject a wrong pair such as `register_handler(GetUserQuery, RegisterUserHandler(...))`, and so does pyline at registration time: a handler that declares its message type (`CommandHandler[RegisterUserCommand]`, `QueryHandler[GetUserQuery, ...]`) raises `IncompatibleHandlerError` (a `TypeError`) when registered, by either method, for a type that is not that one or a subclass of it. A handler for a base type may serve its subclasses, but only where it is registered: the mediator resolves a message by its exact class, so `send(SubCommand(...))` raises `HandlerNotFoundError` until a handler is registered for `SubCommand` itself (see [Message Resolution](architecture.md#message-resolution); the `EventBus` works differently and delivers to base-class subscribers). The decorator is only checked at runtime, because a type checker cannot check it without losing the decorated class's own type.
+The message type and the handler are bound together. Type checkers reject a wrong pair such as `register_handler(GetUserQuery, RegisterUserHandler(users))`, and so does pyline at registration time: a handler that declares its message type (`CommandHandler[RegisterUserCommand]`, `QueryHandler[GetUserQuery, ...]`) raises `IncompatibleHandlerError` (a `TypeError`) when registered for a type that is not that one or a subclass of it. A handler for a base type may serve its subclasses, but only where it is registered: the mediator resolves a message by its exact class, so `send(SubCommand(...))` raises `HandlerNotFoundError` until a handler is registered for `SubCommand` itself (see [Message Resolution](architecture.md#message-resolution); the `EventBus` works differently and delivers to base-class subscribers).
 
 Registration also checks a query handler's result type against the query's: `class CountOrdersHandler(QueryHandler[CountOrders, str])` cannot be registered when `CountOrders` is a `Query[int]`, because `send` would promise an `int`. Subtypes are accepted (`bool` for `int`, `str` for `str | None`, `list[str]` for `Sequence[str]`). The check is conservative: results involving `Any`, type variables (generic queries), `Literal` and other special forms are not checked. Type checkers cannot express this pairing, so it is a registration-time check only.
+
+### Decorator Registration
+
+`@mediator.register(MessageType, *args, **kwargs)` creates the handler with the given constructor arguments and registers it, next to the handler's definition:
+
+```python
+@dataclass
+class DeactivateUserCommand(Command):
+    user_id: int
+
+@mediator.register(DeactivateUserCommand, users=users)
+class DeactivateUserHandler(CommandHandler[DeactivateUserCommand]):
+    def __init__(self, users: UserRepository) -> None:
+        self.users = users
+
+    async def handle(self, command: DeactivateUserCommand) -> None:
+        user = await self.users.get(command.user_id)
+        user["active"] = False
+```
+
+The decorator is checked at registration time only: a type checker cannot check it without losing the decorated class's own type. Registering in one place with `register_handler` keeps the wiring visible and fully type-checked, which suits applications; the decorator suits small scripts.
 
 ### Your Own Mediator Instance
 
@@ -108,13 +126,11 @@ Registration also checks a query handler's result type against the query's: `cla
 - **Inspection:** `has_handler(SomeCommand)` and `registered_types()` tell what is registered. `register_handler` silently replaces an existing handler; check `has_handler` first if a duplicate registration should be an error.
 
 ```python
-from pyline import Command, CommandHandler, HandlerMediator, Query, QueryHandler
-
-def build_mediator(user_repo: UserRepository) -> HandlerMediator:
-    mediator = HandlerMediator(middlewares=[logging_middleware])
+def build_mediator(users: UserRepository) -> HandlerMediator:
+    mediator = HandlerMediator()
     handlers: list[tuple[type[Command | Query[Any]], CommandHandler[Any] | QueryHandler[Any, Any]]] = [
-        (RegisterUserCommand, RegisterUserHandler(repository=user_repo)),
-        (GetUserQuery, GetUserHandler()),
+        (RegisterUserCommand, RegisterUserHandler(users)),
+        (GetUserQuery, GetUserHandler(users)),
     ]
     for message, handler in handlers:
         if mediator.has_handler(message):
@@ -125,13 +141,17 @@ def build_mediator(user_repo: UserRepository) -> HandlerMediator:
 
 ### Execution
 
+`send` is a coroutine. It returns `None` for a command and the declared result for a query:
+
 ```python
-async def run() -> None:
-    # mediator.send is fully typed and knows RegisterUserCommand returns None
+import asyncio
+
+async def main() -> None:
     await mediator.send(RegisterUserCommand("alp", "alp@example.com"))
-    
-    # mediator.send is fully typed and knows GetUserQuery returns a dict
-    user = await mediator.send(GetUserQuery(1))
+    user = await mediator.send(GetUserQuery(1))  # dict[str, Any], as GetUserQuery declares
+    print(user["username"])
+
+asyncio.run(main())
 ```
 
 ### Middleware
@@ -140,9 +160,8 @@ Middlewares wrap every `send` call, for both commands and queries. Use them for 
 
 ```python
 import time
-from typing import Any
 
-from pyline import CallNext, HandlerMediator, Message
+from pyline import CallNext, Message
 
 async def logging_middleware(component: Message, call_next: CallNext) -> Any:
     started = time.perf_counter()
@@ -152,14 +171,14 @@ async def logging_middleware(component: Message, call_next: CallNext) -> Any:
         elapsed = (time.perf_counter() - started) * 1000
         print(f"{type(component).__name__} took {elapsed:.1f} ms")
 
-mediator = HandlerMediator(middlewares=[logging_middleware])
+logged_mediator = HandlerMediator(middlewares=[logging_middleware])
 ```
 
 - **Order:** the first middleware is the outermost. With `middlewares=[logging_middleware, uow]` logging runs first and measures the transaction too (see [Unit of Work](#unit-of-work-sessions-and-transactions)).
 - **Control:** a middleware can change the result, raise, or return without calling `call_next` (for example a cache hit).
 - **Errors:** `HandlerNotFoundError` for an unregistered message (resolution is by exact class) is raised before any middleware runs. `IncompatibleHandlerError` (a subclass of `HandlerNotFoundError`) means a handler is registered but is of the wrong kind, such as a query handler for a command.
 
-`add_middleware` returns its argument, so it also works as a decorator: `@mediator.add_middleware`.
+`add_middleware` appends a middleware to an existing mediator and returns it, so it also works as a decorator: `@mediator.add_middleware`.
 
 ### Unit of Work: Sessions and Transactions
 
@@ -174,6 +193,7 @@ Handlers are created once and never receive a database session. The repository i
 
 `UnitOfWork(begin)` takes a function returning an async context manager that yields the session and commits or rolls back on exit. With SQLAlchemy that is `async_sessionmaker.begin`:
 
+<!-- docs-test: skip (needs SQLAlchemy and a PostgreSQL database; the same flow runs in examples/unit_of_work_usage.py and in the Testing guide) -->
 ```python
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -204,40 +224,78 @@ mediator.register_handler(RegisterUserCommand, RegisterUserHandler(SqlUserReposi
 - **One unit per `send`:** the handler returns, the unit commits; it raises, the unit rolls back and the error propagates. Concurrent `send` calls get separate sessions.
 - **Nested sends join:** a handler that sends another message through the same mediator runs in the same unit, so both commit or roll back together.
 - **Queries too:** every message runs in a unit, so query repositories read `uow.current` the same way. For different rules (a read replica for queries, no transaction), use separate mediators (a command bus and a query bus) with their own `UnitOfWork`.
-- **Owner task only:** `uow.current` raises `NoActiveUnitOfWorkError` outside a `send`, after the unit ended, and in other tasks or threads that inherit the context: `EventBus` handlers, `asyncio.gather` children, `asyncio.to_thread`. A session must not be shared between concurrent tasks. Event handlers that write to the database need their own unit of work (or an outbox, see [Limits of `EventBus`](#limits-of-eventbus)).
+- **Owner task only:** `uow.current` raises `NoActiveUnitOfWorkError` outside a `send`, after the unit ended, and in other tasks or threads that inherit the context: `EventBus` handlers, `asyncio.gather` children, `asyncio.to_thread`. A session must not be shared between concurrent tasks. Event handlers that write to the database get their own unit when the bus uses the unit of work as a middleware (see [Event Middlewares](#event-middlewares)).
+- **Events after commit:** with `EventBus(unit_of_work=uow)`, events published inside a unit are dispatched only after it commits (see [Publishing After Commit](#publishing-after-commit)).
 - **Independent instances:** each `UnitOfWork` has its own scope; use one per resource.
 
-`examples/unit_of_work_usage.py` shows the flow with an in-memory session.
+#### After Commit
+
+Some work must happen only once the data is committed: invalidating a cache, notifying another system, starting a job that reads the new rows. Doing it in the handler is too early (the transaction can still roll back), and doing it in a middleware outside `UnitOfWork` is only right for the outermost `send`, because a nested `send` joins the outer transaction. `uow.after_commit(callback)` defers it to the commit that actually happens:
+
+<!-- docs-test: skip (needs SQLAlchemy and a cache client; after_commit runs in the Testing guide) -->
+```python
+class SqlProductRepository(ProductRepository):
+    def __init__(self, uow: UnitOfWork[AsyncSession], cache: Cache) -> None:
+        self.uow = uow
+        self.cache = cache
+
+    async def update_price(self, product_id: int, price: int) -> None:
+        await self.uow.current.execute(update(ProductRow).where(...).values(price=price))
+        self.uow.after_commit(lambda: self.cache.invalidate(f"product:{product_id}"))
+```
+
+- **Outermost commit:** callbacks added inside nested sends wait for the outermost unit, which owns the transaction. They follow the transaction, not the individual `send`: if an outer handler catches a nested send's error and still commits, that send's callbacks run too, just like its writes are committed.
+- **Dropped on rollback:** if the handler raises, the unit rolls back, or committing fails, no callback runs.
+- **When and where:** in the order they were added, in the task that called `send`, after the unit ended (`uow.current` is no longer readable) and before `send` returns. A callback may be a plain or an async function.
+- **Errors:** a callback that raises is logged (logger `pyline.unit_of_work`) and the others still run; `send` returns normally, because the data is already committed. Callbacks are not retried and are lost if the process stops right after the commit: for work that must not be lost, use an outbox.
+- **Only inside a unit:** like `current`, `after_commit` raises `NoActiveUnitOfWorkError` outside a unit of work owned by the current task (for example from an `EventBus` handler).
+
+`examples/unit_of_work_usage.py` shows the whole flow with an in-memory session, and the [Integration recipe](recipes.md) shows it with FastAPI and SQLAlchemy.
 
 ## 4. Advanced Pipelines
 
 Pipelines chain several commands and queries into one flow, feeding each step from a shared context. They suit short, linear flows; read [Limits of `Pipe`](#limits-of-pipe) before using one for core business logic.
 
+Each step is a message class. Its fields are filled from the context keys with the same names, and a query's result is merged back into the context for the next steps. Here the middle step turns `username` into the `user_id` that `GetUserQuery` needs:
+
 ```python
 from pyline import Pipe
 
+@dataclass
+class FindUserIdQuery(Query[dict[str, int]]):
+    username: str
+
+class FindUserIdHandler(QueryHandler[FindUserIdQuery, dict[str, int]]):
+    def __init__(self, users: UserRepository) -> None:
+        self.users = users
+
+    async def handle(self, query: FindUserIdQuery) -> dict[str, int]:
+        return {"user_id": await self.users.find_id(query.username)}
+
+mediator.register_handler(FindUserIdQuery, FindUserIdHandler(users))
+
 pipe = Pipe(
-    name="Full Registration Flow",
-    context={"username": "new_user", "email": "new@site.com"},
-    steps=[
-        RegisterUserCommand,
-        GetUserQuery # Assume this takes username from context
-    ]
+    name="Registration",
+    context={"username": "new_user", "email": "new@example.com"},
+    steps=[RegisterUserCommand, FindUserIdQuery, GetUserQuery],
+    mediator=mediator,
 )
 
-final_context = await pipe.run()
+final_context = asyncio.run(pipe.run())
+print(final_context["user_id"], final_context["email"])
 ```
 
-`run()` returns the final context of that run (also kept in `pipe.context`). Each run starts from a copy of the initial context: the dict you pass in is never changed, so the same pipe can be run again, or concurrently, and gives the same result each time. A run that fails leaves `pipe.context` at the last finished run.
+`run()` returns the final context of that run (also kept in `pipe.context`). Each run starts from a copy of the initial context: the dict you pass in is never changed, so the same pipe can be run again, or concurrently, and gives the same result each time. A run that fails leaves `pipe.context` at the last finished run. Pass the mediator the steps are registered on. Omitting `mediator=` falls back to the module-level `pyline.mediator`; that default is deprecated (it emits a `DeprecationWarning`) and 5.0 will require the argument.
 
 ### Automatic Result Propagation
-If a step returns a result, it is automatically merged into the pipeline's `context`. Subsequent steps can then use these new values. The result can be of the following types:
-- A dictionary (`dict`)
-- A dataclass (safely serialized)
-- Any standard Python object containing `__dict__`
-- Any memory-optimized Python object using `__slots__`
+If a step returns a result, it is merged into the pipeline's `context`, and later steps can use the new values. The result can be:
 
-If a step returns any other type or if required arguments for a step are missing from the `context`, a `PipelineError` will be raised to help you debug quickly.
+- A dictionary (`dict`)
+- A dataclass (converted with `dataclasses.asdict`)
+- Any object with a `__dict__`
+- Any object using `__slots__`
+
+If a step returns any other type, or a required field of a step is missing from the `context`, `run()` raises `PipelineError` naming the step and the missing keys.
 
 ### Limits of `Pipe`
 
@@ -246,55 +304,54 @@ The shared context is a plain `dict[str, Any]`, so a pipeline gives up the type 
 - **Matched by name only.** Step fields are filled from context keys with the same name. A type checker cannot see that `GetUserQuery.user_id` is fed by the previous step, so renaming a field breaks the pipeline only at runtime.
 - **Values are not checked.** A missing required key raises `PipelineError`, but a key holding the wrong type (`"42"` instead of `42`) is passed to the step as is.
 - **Results overwrite.** Each result is merged into the context with `dict.update`; a later step silently replaces an earlier value with the same key.
-- **No transaction or compensation.** Steps run one by one; if step 3 fails, the effects of steps 1 and 2 stay.
+- **No transaction or compensation.** Steps run one by one; if step 3 fails, the effects of steps 1 and 2 stay. With a `UnitOfWork` middleware, each step commits on its own.
 
 Use `Pipe` for short, linear flows in scripts, jobs or prototypes where steps naturally share field names. For core business flows, write one command handler that calls `mediator.send` with typed messages: the type checker then follows every value, and a middleware can wrap the whole flow in one transaction.
 
 ## 5. Event-Driven Architecture (Event Bus)
 
-PyLine Core includes a lightweight `EventBus` to decouple components and handle side-effects asynchronously without blocking the main execution.
+PyLine Core includes a lightweight `EventBus` to decouple components and run side effects in the background, without blocking the code that publishes.
 
 Every event gets an `event_id` (UUID) and an `occurred_on` timestamp. `occurred_on` is a timezone-aware UTC datetime, so compare it with `datetime.now(timezone.utc)`, never with a naive `datetime.now()`.
 
 ### Subclass Subscription Support
-The `EventBus` supports subclass propagation. This means if you subscribe a handler to a base event class (such as `BaseEvent`), it will automatically trigger for all published subclasses of that event type. This is the opposite of `HandlerMediator`, which resolves commands and queries by their exact class (see [Message Resolution](architecture.md#message-resolution)):
+A handler subscribed to an event class also receives its subclasses, so a handler subscribed to `BaseEvent` receives every event. This is the opposite of `HandlerMediator`, which resolves commands and queries by their exact class (see [Message Resolution](architecture.md#message-resolution)):
 
 ```python
-from pyline import BaseEvent, EventHandler, EventBus
-from dataclasses import dataclass
-import asyncio
+from pyline import BaseEvent, EventBus, EventHandler
 
 @dataclass(frozen=True, kw_only=True)
 class UserCreatedEvent(BaseEvent):
     user_id: int
     name: str
 
-# EmailNotificationHandler listens to UserCreatedEvent
+# Listens to UserCreatedEvent (and its subclasses)
 class EmailNotificationHandler(EventHandler[UserCreatedEvent]):
     async def handle(self, event: UserCreatedEvent) -> None:
-        print(f"Sending welcome email to User {event.user_id} ({event.name})")
+        print(f"Sending welcome email to user {event.user_id} ({event.name})")
 
-# GeneralLogger listens to all system events inheriting from BaseEvent
+# Listens to every event
 class GeneralLogger(EventHandler[BaseEvent]):
     async def handle(self, event: BaseEvent) -> None:
-        print(f"Logging event {event.event_id} of type {type(event).__name__}")
+        print(f"Event {event.event_id} of type {type(event).__name__}")
 
 async def run_event_bus() -> None:
     bus = EventBus()
     bus.subscribe(UserCreatedEvent, EmailNotificationHandler())
-    bus.subscribe(BaseEvent, GeneralLogger())  # Will also catch UserCreatedEvent!
-    
-    # Publish event (runs in the background)
-    bus.publish(UserCreatedEvent(user_id=1, name="Alp"))
-    
-    # Gracefully shut down and wait for all background tasks
-    await bus.shutdown()
+    bus.subscribe(BaseEvent, GeneralLogger())  # also receives UserCreatedEvent
+
+    bus.publish(UserCreatedEvent(user_id=1, name="Alp"))  # handlers run in the background
+
+    await bus.shutdown()  # waits for the running handlers
+
+asyncio.run(run_event_bus())
 ```
 
 ### Typed Subscriptions
 
 `subscribe` binds the event type to the handler, like `register_handler` on the mediator. A handler can be subscribed to the event it declares, to a subclass of it, or (for `EventHandler[BaseEvent]`) to anything. A wrong pair is a type error, and pyline also rejects it at subscription time with `IncompatibleHandlerError`:
 
+<!-- docs-test: skip (shows calls that are rejected on purpose) -->
 ```python
 bus.subscribe(UserCreatedEvent, EmailNotificationHandler())  # ok
 bus.subscribe(BaseEvent, GeneralLogger())                    # ok
@@ -309,27 +366,243 @@ A bare `EventHandler` subclass (no type argument) is not checked. `unsubscribe(e
 A failing handler never reaches the publisher. The error is logged (logger `pyline.event_bus`), then passed to `on_error` if the bus has one, so you can count it, alert on it or store the event for a retry:
 
 ```python
-from typing import Any
+from collections import Counter
 
-from pyline import BaseEvent, EventBus, EventHandler
+failures: Counter[str] = Counter()
 
-async def report(event: BaseEvent, handler: EventHandler[Any], error: Exception) -> None:
-    metrics.increment("event_handler_errors", tags={"handler": type(handler).__name__})
+def report(event: BaseEvent, handler: EventHandler[Any], error: Exception) -> None:
+    failures[type(handler).__name__] += 1  # or send it to your metrics system
 
-bus = EventBus(on_error=report)
+monitored_bus = EventBus(on_error=report)
 ```
 
 `on_error` may be a plain or an async function. If it raises, that error is logged as well and the bus keeps running.
+
+### Event Middlewares
+
+Event middlewares do for event handlers what middlewares do for `send`: logging, metrics, tracing or a transaction in one place. They have the same shape, `(event, call_next)`, and wrap each handler run, in that handler's background task. The first one is the outermost; `add_middleware` appends one.
+
+```python
+from pyline import EventCallNext
+
+handled: list[str] = []
+
+async def record_events(event: BaseEvent, call_next: EventCallNext) -> None:
+    handled.append(type(event).__name__)
+    await call_next(event)
+
+async def run_with_middleware() -> None:
+    bus = EventBus(middlewares=[record_events])
+    bus.subscribe(UserCreatedEvent, EmailNotificationHandler())
+    bus.subscribe(BaseEvent, GeneralLogger())
+    bus.publish(UserCreatedEvent(user_id=2, name="Ada"))
+    await bus.wait_for_completion()
+
+asyncio.run(run_with_middleware())
+assert handled == ["UserCreatedEvent", "UserCreatedEvent"]  # once per handler
+```
+
+An error raised by an event middleware is treated like a handler error: logged and passed to `on_error`.
+
+`UnitOfWork` is an event middleware too. With `EventBus(middlewares=[uow])`, each event handler runs in a unit of its own: it commits when the handler returns and rolls back when it raises. Handlers run in their own tasks, so they never join the unit of the code that published the event.
+
+### Publishing After Commit
+
+An event usually announces a change: "the user is registered". If a handler publishes it while its transaction is still open, the event's handlers may run before the commit, read data that is not there yet, or react to a change that is then rolled back. Pass the unit of work to the bus and it holds events published inside a unit until the unit commits, and drops them if it rolls back:
+
+```python
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from pyline import UnitOfWork
+
+class Transaction:
+    """Stands in for a database session."""
+    def __init__(self) -> None:
+        self.committed = False
+
+@asynccontextmanager
+async def begin() -> AsyncIterator[Transaction]:
+    transaction = Transaction()
+    yield transaction  # an error here (in the handler) means rollback
+    transaction.committed = True
+
+transactions = UnitOfWork(begin)
+events = EventBus(unit_of_work=transactions)
+welcomed: list[int] = []
+
+class SendWelcome(EventHandler[UserCreatedEvent]):
+    async def handle(self, event: UserCreatedEvent) -> None:
+        welcomed.append(event.user_id)
+
+@dataclass
+class CreateAccount(Command):
+    user_id: int
+    valid: bool = True
+
+class CreateAccountHandler(CommandHandler[CreateAccount]):
+    async def handle(self, command: CreateAccount) -> None:
+        events.publish(UserCreatedEvent(user_id=command.user_id, name="new"))  # held until commit
+        if not command.valid:
+            raise ValueError("invalid account")  # rollback: the event is dropped
+
+accounts = HandlerMediator(middlewares=[transactions])
+accounts.register_handler(CreateAccount, CreateAccountHandler())
+events.subscribe(UserCreatedEvent, SendWelcome())
+
+async def create_accounts() -> None:
+    await accounts.send(CreateAccount(user_id=1))
+    try:
+        await accounts.send(CreateAccount(user_id=2, valid=False))
+    except ValueError:
+        pass
+    await events.wait_for_completion()
+
+asyncio.run(create_accounts())
+assert welcomed == [1]  # account 2 rolled back, so it was never announced
+```
+
+- Events published inside nested sends wait for the outermost unit, like `after_commit` callbacks (that is how they are held).
+- Outside a unit (for example from an event handler, or before any `send`), `publish` dispatches at once.
+- Without `unit_of_work=`, the bus dispatches at once everywhere, as before 4.2.
+
+### Durable Events: Transactional Outbox
+
+Publishing after commit still keeps events in memory: if the process stops between the commit and the handlers, they are lost. When an event must not be lost (an order is placed, a payment is taken), give the bus an **outbox**: the event is written to your database inside the same transaction as the data, and an `OutboxRelay` delivers it from there.
+
+PyLine stores nothing and connects to nothing. You implement `OutboxStore`, three methods on your own database, and PyLine calls them:
+
+- `add(event)`: called inside the unit of work, just before it commits. Write with the unit's session (`uow.current`), so the event commits or rolls back with the data. If it raises, the unit rolls back.
+- `pending(limit)`: the events not yet dispatched, oldest first.
+- `mark_dispatched(event_ids)`: after their handlers succeeded.
+
+Any storage works as long as `add` is part of the same atomic write as the data: a table in a SQL database (see the [recipe](recipes.md#durable-events-outbox)), a document database's multi-document transaction, or a list of pending events inside the very document the handler changes. Serializing events is up to the store.
+
+```python
+from collections.abc import Sequence
+from dataclasses import field
+from uuid import UUID
+
+from pyline import OutboxRelay
+
+@dataclass
+class Session:
+    """Stands in for a database session: writes become visible on commit."""
+    orders: list[int] = field(default_factory=list)
+    outbox: list[BaseEvent] = field(default_factory=list)
+
+class Database:
+    def __init__(self) -> None:
+        self.orders: list[int] = []
+        self.outbox: dict[UUID, BaseEvent] = {}  # the outbox table
+        self.dispatched: set[UUID] = set()
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[Session]:
+        session = Session()
+        yield session  # an error in the handler: nothing is written
+        self.orders += session.orders
+        self.outbox.update((event.event_id, event) for event in session.outbox)
+
+class DatabaseOutbox:
+    """An OutboxStore: written with the unit's session, read on its own."""
+    def __init__(self, db: Database, uow: UnitOfWork[Session]) -> None:
+        self.db, self.uow = db, uow
+
+    async def add(self, event: BaseEvent) -> None:
+        self.uow.current.outbox.append(event)
+
+    async def pending(self, limit: int) -> Sequence[BaseEvent]:
+        return [e for id_, e in self.db.outbox.items() if id_ not in self.db.dispatched][:limit]
+
+    async def mark_dispatched(self, event_ids: Sequence[UUID]) -> None:
+        self.db.dispatched.update(event_ids)
+
+@dataclass(frozen=True, kw_only=True)
+class OrderPlaced(BaseEvent):
+    order_id: int
+
+class ShipOrder(EventHandler[OrderPlaced]):
+    """Idempotent: an event may be delivered more than once."""
+    def __init__(self) -> None:
+        self.done: set[UUID] = set()  # in a real app, a table written in the same transaction
+        self.shipped: list[int] = []
+
+    async def handle(self, event: OrderPlaced) -> None:
+        if event.event_id in self.done:
+            return  # delivered again after a crash or a failed sibling handler
+        self.done.add(event.event_id)
+        self.shipped.append(event.order_id)
+
+@dataclass
+class PlaceOrder(Command):
+    order_id: int
+    valid: bool = True
+
+shop_db = Database()
+shop_uow = UnitOfWork(shop_db.begin)
+outbox = DatabaseOutbox(shop_db, shop_uow)
+shop_events = EventBus(unit_of_work=shop_uow, outbox=outbox)
+shipping = ShipOrder()
+shop_events.subscribe(OrderPlaced, shipping)
+
+class PlaceOrderHandler(CommandHandler[PlaceOrder]):
+    async def handle(self, command: PlaceOrder) -> None:
+        shop_uow.current.orders.append(command.order_id)
+        shop_events.publish(OrderPlaced(order_id=command.order_id))  # into the outbox, same transaction
+        if not command.valid:
+            raise ValueError("invalid order")
+
+shop = HandlerMediator(middlewares=[shop_uow])
+shop.register_handler(PlaceOrder, PlaceOrderHandler())
+relay = OutboxRelay(outbox, shop_events)
+
+async def place_orders() -> None:
+    await shop.send(PlaceOrder(order_id=1))
+    try:
+        await shop.send(PlaceOrder(order_id=2, valid=False))
+    except ValueError:
+        pass
+    assert len(shop_db.outbox) == 1 and shipping.shipped == []  # stored, not yet delivered
+
+    assert await relay.dispatch_pending() == 1  # one pass, as a worker or a test would
+    assert shipping.shipped == [1]
+
+asyncio.run(place_orders())
+```
+
+In an application, start the relay with the app and cancel it on shutdown. `run()` delivers pending events as soon as a unit that wrote to the outbox commits, and every `interval` seconds otherwise, which also picks up events left behind by a process that stopped:
+
+```python
+async def serve() -> None:
+    relay_task = asyncio.create_task(OutboxRelay(outbox, shop_events, interval=5).run())
+    await shop.send(PlaceOrder(order_id=3))
+    await asyncio.sleep(0.1)  # the application runs
+    relay_task.cancel()
+
+asyncio.run(serve())
+assert shipping.shipped == [1, 3]
+```
+
+What the outbox guarantees, and what it asks of you:
+
+- **At least once.** An event is marked dispatched only after all of its handlers succeeded. If one fails, the event stays pending and is delivered again, to all of its handlers, on a later pass; so is an event whose process stopped before `mark_dispatched`. Handlers must be idempotent; `event.event_id` is a natural key.
+- **In order, one at a time.** The relay delivers events in the order `pending` returns them and stops a pass at the first failure. An event that always fails is retried every `interval`: send it to `on_error` and have your store skip it after a number of attempts.
+- **Several processes.** Each process may run a relay; make `pending` claim its rows (for example `SELECT ... FOR UPDATE SKIP LOCKED`) or run the relay in one process only.
+- **Events outside a unit** (published before any `send`, or from an event handler with no `UnitOfWork` middleware) are not stored: they are dispatched at once, in memory.
+- For tests, `InMemoryOutboxStore` keeps events in a list. It takes no part in transactions, so it is not durable.
 
 ### Limits of `EventBus`
 
 `EventBus` is an in-process, in-memory bus. `publish` starts one `asyncio` task per handler and returns at once (fire and forget):
 
-- **Events can be lost.** Nothing is stored. If the process crashes, restarts or is killed before a handler finishes, the event is gone. `shutdown(timeout=...)` cancels the handlers still running when the timeout passes.
+!!! warning "Events can be lost"
+    Without an outbox, nothing is stored. If the process crashes, restarts or is killed before a handler finishes, the event is gone. `shutdown(timeout=...)` cancels the handlers still running when the timeout passes. Events that must not be lost go through a [transactional outbox](#durable-events-transactional-outbox).
+
 - **Handler errors stay inside the bus.** An exception in a handler is logged (logger `pyline.event_bus`) and passed to `on_error` if set: the publisher is not told, other handlers still run, and there is no retry.
 - **No ordering.** Handlers of one event run concurrently; do not rely on the order of handlers or of events.
 - **Needs a running event loop.** Call `publish` from async code on the event loop; from synchronous code or another thread it raises `EventBusError`, whether or not anyone subscribes.
 - **Closed after `shutdown()`.** Events published afterwards are dropped with a warning (`bus.closed` is `True`). `bus.start()` opens it again and keeps the subscriptions, for example between tests that share the module-level `event_bus`.
-- **Not part of the mediator.** Event handlers do not pass through `HandlerMediator` middlewares, so a transaction middleware does not cover them.
+- **Its own middleware chain.** Event handlers do not pass through the `HandlerMediator`'s middlewares; give the bus its own with `EventBus(middlewares=[...])` (see [Event Middlewares](#event-middlewares)).
 
-Use it for side effects that may be lost or repeated by hand: notifications, cache invalidation, metrics, logging. When an event must not be lost (an order is placed, a payment is taken), use a **transactional outbox**: write the event to an outbox table in the same database transaction as the state change, and let a separate relay publish it to a durable broker (or run the handlers) with retries. The handler must then be idempotent, because the relay can deliver an event more than once.
+Use the plain bus for side effects that may be lost or repeated by hand: notifications, cache invalidation, metrics, logging. When an event must not be lost, use the [outbox](#durable-events-transactional-outbox). It makes events durable inside your process; to hand them to other services, have an outbox handler forward them to a broker.

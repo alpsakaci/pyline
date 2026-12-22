@@ -478,3 +478,72 @@ async def test_on_error_not_called_when_handlers_succeed():
     await bus.wait_for_completion()
 
     assert calls == []
+
+
+# --- Event middlewares (PY-33) -----------------------------------------------
+
+@pytest.mark.asyncio
+async def test_event_middlewares_wrap_each_handler_in_order():
+    from pyline.event_bus import EventBus
+    log: list[str] = []
+
+    async def outer(event, call_next):
+        log.append("outer before")
+        await call_next(event)
+        log.append("outer after")
+
+    async def inner(event, call_next):
+        log.append(f"inner {type(event).__name__}")
+        await call_next(event)
+
+    class Recording(EventHandler[UserCreatedEvent]):
+        async def handle(self, event: UserCreatedEvent) -> None:
+            log.append("handler")
+
+    bus = EventBus(middlewares=[outer])
+    assert bus.add_middleware(inner) is inner
+    bus.subscribe(UserCreatedEvent, Recording())
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert log == ["outer before", "inner UserCreatedEvent", "handler", "outer after"]
+
+
+@pytest.mark.asyncio
+async def test_event_middleware_runs_once_per_handler_and_can_skip():
+    from pyline.event_bus import EventBus
+    seen: list[str] = []
+
+    async def only_first_handler(event, call_next):
+        seen.append("mw")
+        if len(seen) == 1:
+            await call_next(event)
+
+    bus = EventBus(middlewares=[only_first_handler])
+    first, second = NotificationHandler(), NotificationHandler()
+    bus.subscribe(UserCreatedEvent, first)
+    bus.subscribe(UserCreatedEvent, second)
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert seen == ["mw", "mw"]
+    assert first.call_count + second.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_event_middleware_error_is_reported_like_a_handler_error(caplog):
+    from pyline.event_bus import EventBus
+    errors = []
+
+    async def broken(event, call_next):
+        raise RuntimeError("middleware failed")
+
+    bus = EventBus(on_error=lambda e, h, err: errors.append(err), middlewares=[broken])
+    handler = NotificationHandler()
+    bus.subscribe(UserCreatedEvent, handler)
+    bus.publish(UserCreatedEvent(user_id=1, username="a"))
+    await bus.wait_for_completion()
+
+    assert [str(e) for e in errors] == ["middleware failed"]
+    assert handler.call_count == 0
+    assert "Error in event handler NotificationHandler" in caplog.text

@@ -97,7 +97,9 @@ async def test_pipe_uses_default_mediator():
     default_mediator.register_handler(DefaultMedQuery, DefaultMedQueryHandler())
     
     context = {"val": 42}
-    pipe = Pipe("DefaultMedPipe", context, [DefaultMedQuery])
+    with pytest.warns(DeprecationWarning, match="Pipe without mediator= uses the module-level pyline.mediator"):
+        pipe = Pipe("DefaultMedPipe", context, [DefaultMedQuery])
+    assert pipe.mediator is default_mediator
     result = await pipe.run()
 
     assert result["out"] == 42
@@ -298,6 +300,15 @@ def test_pipe_is_exported_from_package_root():
 
     assert pyline.Pipe is ModulePipe
     assert "Pipe" in pyline.__all__
+
+
+def test_pipe_with_mediator_does_not_warn():
+    import warnings as w
+    from pyline import HandlerMediator
+
+    with w.catch_warnings():
+        w.simplefilter("error")
+        Pipe("explicit", {}, [], mediator=HandlerMediator())
 
 
 def test_pipe_module_does_not_import_the_global_mediator():

@@ -2,6 +2,40 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.2.0] - 2026-12-22
+### Added
+- `UnitOfWork.after_commit(callback)`: runs a plain or async callback once the outermost unit of work has committed, in registration order, before `send` returns; dropped if the unit rolls back or committing fails. For cache invalidation and notifications that must not happen before the data is committed, also from nested sends. A failing callback is logged and the others still run. Raises `NoActiveUnitOfWorkError` outside a unit of work owned by the current task. Type alias `AfterCommit`.
+
+- `EventBus(unit_of_work=uow)`: an event published inside a unit of work is dispatched only after the unit commits, and dropped if it rolls back; outside a unit it is dispatched at once. Handlers can publish directly, and event handlers never react to changes that did not happen. Without the argument, nothing changes.
+- Event middlewares: `EventBus(middlewares=[...])` and `EventBus.add_middleware`, with the same `(event, call_next)` shape as message middlewares, run around each event handler in its task; an error in one is reported like a handler error. New protocol `EventMiddleware` and alias `EventCallNext`.
+- `UnitOfWork` is an event middleware too: `EventBus(middlewares=[uow])` runs each event handler in a unit of its own.
+- Transactional outbox, with no new dependency: `EventBus(unit_of_work=uow, outbox=store)` writes events published inside a unit to `store` in the same transaction, just before the commit; `OutboxRelay(store, bus)` delivers them, at least once, and marks them dispatched. `OutboxStore` is a protocol (`add`, `pending`, `mark_dispatched`) the application implements on its own database; `InMemoryOutboxStore` serves tests.
+- `UnitOfWork.before_commit(callback)`: runs inside the transaction, after the handler, just before the commit; an error rolls the unit back. `BeforeCommit` alias.
+- `EventBus.deliver(event)`: runs the event's handlers and waits for them, returning whether all succeeded. `EventBus.wait_for_outbox(timeout)`: waits for a commit that wrote to the outbox.
+
+### Deprecated
+- Creating a `Pipe` without `mediator=` (it falls back to the module-level `pyline.mediator`) emits a `DeprecationWarning`; 5.0 will require the argument. No part of the library then depends on the module-level instances.
+
+### Fixed
+- The `Middleware` protocol's parameters are positional-only, so a middleware may name them freely: `async def timing(message, call_next)` or `__call__(self, msg, nxt)` now pass `mypy --strict` (before, anything but `component` was a type error, although the mediator always calls middlewares positionally).
+
+### Changed
+- Bumped package version to `4.2.0`.
+- CI builds the docs with `mkdocs build --strict` on every push and pull request, not only when deploying.
+- The registration and subscription type checks live in an internal module (`pyline._generics`); `event_bus` no longer imports private helpers of `handler_mediator`.
+- The docs tests fail on `DeprecationWarning`, so the documentation cannot teach deprecated calls.
+
+### Documentation
+- Every example in the README and the docs is run and type-checked with `mypy --strict` in CI (`tests/test_docs.py`); examples that need a database or a web framework are marked as skipped with a reason. This found and fixed examples that did not run (undefined names, top-level `await`, a `Pipe` example that raised `PipelineError`) and a wrong claim about type-checking query results.
+- New pages: Getting Started (a complete first application), Testing (fresh mediators, a fake unit of work, events; its tests run with pytest), an Integration Recipe for FastAPI and SQLAlchemy (checked by hand with `mypy --strict` and run on SQLite), Errors and Logging (every exception with its real message, every logger and level), and the Changelog.
+- API reference: type aliases (`Message`, `CallNext`, `AfterCommit`, `EventErrorHandler`), the module-level instances, signatures with annotations; grouped by topic.
+- Architecture: an overview diagram of both paths, an Event Pipeline section (events after commit, event middlewares) and a Design Decisions table with the reason and the rejected alternative for each.
+- Usage guide: Durable Events (outbox) section, runnable, with an idempotent handler and the delivery guarantees.
+- FastAPI recipe: a SQLAlchemy `OutboxStore` (table, JSON serialization, event type mapping) and starting the relay in the lifespan, run end to end on SQLite.
+- Usage guide: Event Middlewares and Publishing After Commit sections, both runnable. The FastAPI recipe publishes from the handler and gives event handlers their own transactions (re-checked with mypy and on SQLite).
+- Site: light and dark themes, copy buttons on code, edit links, admonitions, search suggestions. README: PyPI and docs badges, links to every guide.
+- Usage guide: After Commit section; the examples now form one program that runs from top to bottom. The Unit of Work example sends a welcome email after commit.
+
 ## [4.1.0] - 2026-12-21
 ### Added
 - `EventBus.subscribe` is typed like `register_handler`: `subscribe(type[TEvent], EventHandler[TEvent])`. A handler can be subscribed to the event it declares, a subclass of it, or (`EventHandler[BaseEvent]`) anything; a wrong pair such as `subscribe(OrderPlaced, EventHandler[UserCreated]())` is a type error and raises `IncompatibleHandlerError` at subscription time. Before, it was accepted and failed on the first `publish`, only in the log. Bare `EventHandler` subclasses are not checked.
