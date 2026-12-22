@@ -29,7 +29,7 @@ pip install pyline-core
 
 ### 1. Define Components and Register Handlers
 
-Create a `HandlerMediator` and use its `@mediator.register` decorator to map Commands and Queries to their respective Handlers. Define the expected return type for Queries by inheriting from `Query[TResult]`.
+Create a `HandlerMediator` and register each handler with `@mediator.handler`: the mediator reads the message type from the handler's base class (`CommandHandler[CreateUserCommand]`), so they cannot be mismatched. Define the expected return type for Queries by inheriting from `Query[TResult]`.
 
 ```python
 from dataclasses import dataclass
@@ -43,7 +43,7 @@ mediator = HandlerMediator()
 class CreateUserCommand(Command):
     name: str
 
-@mediator.register(CreateUserCommand)
+@mediator.handler
 class CreateUserCommandHandler(CommandHandler[CreateUserCommand]):
     async def handle(self, command: CreateUserCommand) -> None:
         print(f"Creating user: {command.name}")
@@ -52,7 +52,7 @@ class CreateUserCommandHandler(CommandHandler[CreateUserCommand]):
 class GetUserQuery(Query[dict[str, Any]]):
     name: str
 
-@mediator.register(GetUserQuery)
+@mediator.handler
 class GetUserQueryHandler(QueryHandler[GetUserQuery, dict[str, Any]]):
     async def handle(self, query: GetUserQuery) -> dict[str, Any]:
         return {"id": 1, "name": query.name}

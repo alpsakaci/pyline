@@ -16,7 +16,7 @@ session), and PyLine:
 """
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Protocol, Sequence
+from typing import TYPE_CHECKING, Protocol, Sequence, runtime_checkable
 from uuid import UUID
 
 from .base_event import BaseEvent
@@ -59,6 +59,21 @@ class OutboxStore(Protocol):
         no longer returns them. Keep them (with a failed flag or in another
         table) for a person to inspect and requeue.
         """
+        ...
+
+
+@runtime_checkable
+class OutboxFailureCounter(Protocol):
+    """
+    Optional for an `OutboxStore`: counts failed deliveries in the store.
+
+    When the store passed to `OutboxRelay` also has this method, the relay
+    uses it instead of counting in memory, so the count of an event survives
+    a restart and is shared by relays in several processes.
+    """
+
+    async def record_failure(self, event_id: UUID) -> int:
+        """Records a failed delivery and returns the event's failed deliveries so far."""
         ...
 
 
@@ -105,11 +120,16 @@ class OutboxRelay:
     Events are delivered in the order `pending` returns them, one at a time;
     each is marked dispatched once all of its handlers succeeded. An event
     whose handlers failed stays pending and is delivered again (to all of its
-    handlers) on a later pass; after `max_attempts` failed deliveries it is
-    set aside with `mark_failed` and logged, so it cannot block the outbox.
-    Attempts are counted by this relay, in memory: a restart starts over. `run` wakes up as soon as a unit of work that
-    wrote to the outbox commits, and every `interval` seconds otherwise, which
-    also picks up events left by a crashed process.
+    handlers) after a backoff that doubles with each failure (`backoff`,
+    capped at `max_backoff`); events waiting for their retry do not hold up
+    the others. After `max_attempts` failed deliveries it is set aside with
+    `mark_failed` and logged. Failures are counted in the store when it
+    implements `OutboxFailureCounter`, otherwise in this relay's memory (a
+    restart then starts the count over); retry times are kept in memory.
+
+    `run` wakes up as soon as a unit of work that wrote to the outbox
+    commits, when a retry is due, and every `interval` seconds otherwise,
+    which also picks up events left by a crashed process.
 
     Delivery is at least once: handlers must tolerate seeing an event twice.
 
@@ -120,6 +140,9 @@ class OutboxRelay:
         batch_size: How many events `pending` returns at a time.
         interval: Seconds between passes when nothing wakes the relay.
         max_attempts: Failed deliveries after which an event is set aside.
+        backoff: Seconds before the first retry of a failed event; doubled
+            after each further failure. 0 retries on the next pass.
+        max_backoff: The longest wait between two retries, in seconds.
     """
 
     def __init__(
@@ -130,6 +153,8 @@ class OutboxRelay:
         batch_size: int = 100,
         interval: float = 1.0,
         max_attempts: int = 10,
+        backoff: float = 1.0,
+        max_backoff: float = 300.0,
     ) -> None:
         if batch_size < 1:
             raise ValueError("batch_size must be at least 1")
@@ -137,55 +162,83 @@ class OutboxRelay:
             raise ValueError("interval must be positive")
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
+        if backoff < 0 or max_backoff < backoff:
+            raise ValueError("backoff must be at least 0 and not above max_backoff")
         self.store = store
         self.bus = bus
         self.batch_size = batch_size
         self.interval = interval
         self.max_attempts = max_attempts
+        self.backoff = backoff
+        self.max_backoff = max_backoff
         self._attempts: dict[UUID, int] = {}
+        self._retry_at: dict[UUID, float] = {}
 
     async def dispatch_pending(self) -> int:
         """
         Delivers the pending events once and returns how many were dispatched.
 
-        Reads batches until the store has no full batch left or a batch
-        leaves an event pending (it failed and is retried on the next pass;
-        after `max_attempts` it is set aside instead). Errors from the store
-        propagate.
+        Each pending event is tried at most once per call; events whose retry
+        is not due yet are skipped. Errors from the store propagate.
         """
+        loop = asyncio.get_running_loop()
         dispatched = 0
+        handled: set[UUID] = set()  # tried in this call, or waiting for a retry
+        seen: set[UUID] = set()
         while True:
-            events = await self.store.pending(self.batch_size)
+            now = loop.time()
+            handled.update(i for i, due in self._retry_at.items() if due > now)
+            limit = self.batch_size + len(handled)
+            events = await self.store.pending(limit)
+            seen.update(event.event_id for event in events)
+            todo = [event for event in events if event.event_id not in handled]
             delivered: list[UUID] = []
             failed: list[UUID] = []
-            for event in events:
+            for event in todo:
+                handled.add(event.event_id)
                 if await self.bus.deliver(event):
                     delivered.append(event.event_id)
-                    self._attempts.pop(event.event_id, None)
-                elif self._failed_again(event):
+                    self._forget(event.event_id)
+                elif await self._failed_again(event):
                     failed.append(event.event_id)
+                    self._forget(event.event_id)
             if delivered:
                 await self.store.mark_dispatched(delivered)
                 dispatched += len(delivered)
             if failed:
                 await self.store.mark_failed(failed)
-                for event_id in failed:
-                    del self._attempts[event_id]
-            still_pending = len(events) - len(delivered) - len(failed)
-            if still_pending or len(events) < self.batch_size:
+            if not todo or len(events) < limit:
+                # Everything pending was read: drop what other relays finished.
+                for event_id in set(self._retry_at) - seen:
+                    self._forget(event_id)
                 return dispatched
 
-    def _failed_again(self, event: BaseEvent) -> bool:
+    def next_retry_in(self) -> float | None:
+        """Seconds until the earliest retry is due (0 if overdue); None if none waits."""
+        if not self._retry_at:
+            return None
+        return max(0.0, min(self._retry_at.values()) - asyncio.get_running_loop().time())
+
+    async def _failed_again(self, event: BaseEvent) -> bool:
         """Counts a failed delivery; True when the event is to be set aside."""
-        attempts = self._attempts.get(event.event_id, 0) + 1
-        self._attempts[event.event_id] = attempts
-        if attempts < self.max_attempts:
-            return False
-        logger.error(
-            f"Event {type(event).__name__} {event.event_id} failed {attempts} times; "
-            "set aside with mark_failed"
-        )
-        return True
+        if isinstance(self.store, OutboxFailureCounter):
+            attempts = await self.store.record_failure(event.event_id)
+        else:
+            attempts = self._attempts.get(event.event_id, 0) + 1
+            self._attempts[event.event_id] = attempts
+        if attempts >= self.max_attempts:
+            logger.error(
+                f"Event {type(event).__name__} {event.event_id} failed {attempts} times; "
+                "set aside with mark_failed"
+            )
+            return True
+        delay = min(self.backoff * 2 ** (attempts - 1), self.max_backoff)
+        self._retry_at[event.event_id] = asyncio.get_running_loop().time() + delay
+        return False
+
+    def _forget(self, event_id: UUID) -> None:
+        self._attempts.pop(event_id, None)
+        self._retry_at.pop(event_id, None)
 
     async def run(self) -> None:
         """
@@ -199,4 +252,5 @@ class OutboxRelay:
                 await self.dispatch_pending()
             except Exception:
                 logger.error("Error while dispatching outbox events", exc_info=True)
-            await self.bus.wait_for_outbox(self.interval)
+            retry_in = self.next_retry_in()
+            await self.bus.wait_for_outbox(self.interval if retry_in is None else min(self.interval, retry_in))

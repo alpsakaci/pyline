@@ -8,8 +8,8 @@ Install the web and database pieces next to PyLine (`aiosqlite` instead of `asyn
 pip install pyline-core fastapi "sqlalchemy[asyncio]" asyncpg
 ```
 
-!!! note "Not run by the docs tests"
-    These examples need FastAPI, SQLAlchemy and a database, so the automatic documentation tests skip them. They were checked by hand with `mypy --strict` and run end to end on SQLite (FastAPI 0.168, SQLAlchemy 2.1, Pydantic 2.14): create, read, 404, a duplicate name rolled back at commit with no event published, an event handler reading the committed user in its own transaction, and with the outbox: the event stored with the user, delivered by the relay, kept after a failed handler and delivered on the next pass, and an event that keeps failing set aside with `failed_at`.
+!!! note "Tested in CI"
+    These examples need FastAPI, SQLAlchemy and a database, so the documentation tests skip them; a separate CI job (`tests/test_recipe.py`) takes the code blocks of this page, checks them with `mypy --strict` and runs them end to end on SQLite: create, read, 404, a duplicate rolled back with no event, event handlers reading committed data, the outbox with a failing handler retried and an event that keeps failing set aside, two relays delivering each event once, and the lease of a stopped relay running out.
 
 ## The Database
 
@@ -138,10 +138,10 @@ def build_container(database_url: str) -> Container:
     users = UserRepository(uow)
 
     commands = HandlerMediator(middlewares=[log_messages, uow])
-    commands.register_handler(RegisterUser, RegisterUserHandler(users, events))
+    commands.add_handler(RegisterUserHandler(users, events))
 
     queries = HandlerMediator(middlewares=[log_messages, uow])
-    queries.register_handler(GetUser, GetUserHandler(users))
+    queries.add_handler(GetUserHandler(users))
 
     return Container(commands, queries, events, engine)
 ```
@@ -210,10 +210,10 @@ With the composition root above, events wait in memory for the commit: a crash b
 import dataclasses
 import json
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import JSON, select, update
+from sqlalchemy import JSON, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pyline import OutboxRelay
@@ -228,6 +228,8 @@ class OutboxRow(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     dispatched_at: Mapped[datetime | None] = mapped_column(default=None, index=True)
     failed_at: Mapped[datetime | None] = mapped_column(default=None)  # set aside after max_attempts
+    attempts: Mapped[int] = mapped_column(default=0)  # failed deliveries, kept across restarts
+    claimed_until: Mapped[datetime | None] = mapped_column(default=None)  # lease of the relay delivering it
 
 
 EVENT_TYPES: dict[str, type[BaseEvent]] = {
@@ -250,10 +252,18 @@ def from_row(row: OutboxRow) -> BaseEvent:
 
 
 class SqlOutboxStore:
-    """An OutboxStore: `add` uses the unit's session, the relay's calls their own."""
+    """
+    An OutboxStore (and OutboxFailureCounter): `add` uses the unit's session,
+    the relay's calls their own. Safe with relays in several processes.
+    """
 
-    def __init__(self, uow: UnitOfWork[AsyncSession], sessions: async_sessionmaker[AsyncSession]) -> None:
-        self.uow, self.sessions = uow, sessions
+    def __init__(
+        self,
+        uow: UnitOfWork[AsyncSession],
+        sessions: async_sessionmaker[AsyncSession],
+        lease: timedelta = timedelta(seconds=30),
+    ) -> None:
+        self.uow, self.sessions, self.lease = uow, sessions, lease
 
     async def add(self, event: BaseEvent) -> None:
         self.uow.current.add(
@@ -261,16 +271,26 @@ class SqlOutboxStore:
         )
 
     async def pending(self, limit: int) -> Sequence[BaseEvent]:
-        async with self.sessions() as session:
-            rows = await session.scalars(
-                select(OutboxRow)
-                .where(OutboxRow.dispatched_at.is_(None), OutboxRow.failed_at.is_(None))
+        # Claims the events it returns for `lease`: a relay in another process
+        # skips them until the lease runs out (if this one died meanwhile).
+        now = datetime.now()
+        free = or_(OutboxRow.claimed_until.is_(None), OutboxRow.claimed_until < now)
+        async with self.sessions.begin() as session:
+            candidates = (
+                select(OutboxRow.event_id)
+                .where(OutboxRow.dispatched_at.is_(None), OutboxRow.failed_at.is_(None), free)
                 .order_by(OutboxRow.position)
                 .limit(limit)
-                # With several app processes on PostgreSQL, claim rows instead:
-                # .with_for_update(skip_locked=True), and keep the session open.
             )
-            return [from_row(row) for row in rows]
+            # The condition is checked again by the UPDATE: of two relays that
+            # picked the same row, only one claims it.
+            claimed = await session.scalars(
+                update(OutboxRow)
+                .where(OutboxRow.event_id.in_(candidates.scalar_subquery()), free)
+                .values(claimed_until=now + self.lease)
+                .returning(OutboxRow)
+            )
+            return [from_row(row) for row in sorted(claimed, key=lambda row: row.position)]
 
     async def mark_dispatched(self, event_ids: Sequence[uuid.UUID]) -> None:
         async with self.sessions.begin() as session:
@@ -285,6 +305,16 @@ class SqlOutboxStore:
             await session.execute(
                 update(OutboxRow).where(OutboxRow.event_id.in_(event_ids)).values(failed_at=datetime.now())
             )
+
+    async def record_failure(self, event_id: uuid.UUID) -> int:
+        async with self.sessions.begin() as session:
+            attempts = await session.scalar(
+                update(OutboxRow)
+                .where(OutboxRow.event_id == event_id)
+                .values(attempts=OutboxRow.attempts + 1)
+                .returning(OutboxRow.attempts)
+            )
+            return attempts or 0
 ```
 
 Wire it in `build_container` and start the relay with the application:
@@ -300,10 +330,10 @@ def build_container_with_outbox(database_url: str) -> Container:
     users = UserRepository(uow)
 
     commands = HandlerMediator(middlewares=[log_messages, uow])
-    commands.register_handler(RegisterUser, RegisterUserHandler(users, events))
+    commands.add_handler(RegisterUserHandler(users, events))
 
     queries = HandlerMediator(middlewares=[log_messages, uow])
-    queries.register_handler(GetUser, GetUserHandler(users))
+    queries.add_handler(GetUserHandler(users))
 
     return Container(commands, queries, events, engine, OutboxRelay(outbox, events))
 
@@ -320,7 +350,9 @@ async def lifespan_with_outbox(app: FastAPI) -> AsyncIterator[None]:
     await container.engine.dispose()
 ```
 
-The handlers do not change: `RegisterUserHandler` still calls `events.publish`, and the event now lands in the `outbox` table in the user's transaction. Event handlers must be idempotent, because the relay delivers at least once (see [Durable Events](usage.md#durable-events-transactional-outbox)). The same store can be written for any database whose writes can include the event atomically.
+The handlers do not change: `RegisterUserHandler` still calls `events.publish`, and the event now lands in the `outbox` table in the user's transaction.
+
+Running the application in several processes is safe: each relay claims the events it reads for `lease` (30 seconds here, longer than your slowest handler), so two relays do not deliver the same event at the same time, and the events of a relay that died are picked up once its lease runs out. A failed event is retried after its backoff or its lease, whichever ends later. The `attempts` column makes the store an `OutboxFailureCounter`, so failures are counted across restarts and processes. The claim uses only an `UPDATE` with a re-checked condition, so it works on any database SQLAlchemy supports with `RETURNING` (PostgreSQL, SQLite 3.35+, MariaDB 10.5+); on PostgreSQL, `SELECT ... FOR UPDATE SKIP LOCKED` is an alternative. Event handlers must be idempotent, because the relay delivers at least once (see [Durable Events](usage.md#durable-events-transactional-outbox)). The same store can be written for any database whose writes can include the event atomically.
 
 ## Notes
 

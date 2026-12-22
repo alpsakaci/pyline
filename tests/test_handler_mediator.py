@@ -558,3 +558,72 @@ async def test_not_found_without_base_handler_has_no_hint(mediator: HandlerMedia
         await mediator.send(SubDummyCommand(data="x"))
 
     assert str(exc_info.value) == "No handler registered for SubDummyCommand"
+
+
+# --- Registration by declared type (PY-47) ------------------------------------
+
+@pytest.mark.asyncio
+async def test_add_handler_registers_for_the_declared_type() -> None:
+    mediator = HandlerMediator()
+    mediator.add_handler(DummyCommandHandler())
+
+    assert mediator.registered_types() == [DummyCommand]
+    await mediator.send(DummyCommand(data="x"))
+
+
+@pytest.mark.asyncio
+async def test_handler_decorator_creates_registers_and_returns_the_class() -> None:
+    from pyline import Query, QueryHandler
+
+    @dataclass
+    class Count(Query[int]):
+        pass
+
+    mediator = HandlerMediator()
+
+    @mediator.handler
+    class CountHandler(QueryHandler[Count, int]):
+        async def handle(self, query: Count) -> int:
+            return 3
+
+    assert isinstance(CountHandler, type)
+    assert await mediator.send(Count()) == 3
+
+
+def test_add_handler_rejects_handler_without_declared_type() -> None:
+    from typing import Any, Generic, TypeVar
+
+    T = TypeVar("T", bound=Command)
+
+    class Bare(CommandHandler):  # type: ignore[type-arg]
+        async def handle(self, command: Any) -> None: ...
+
+    class Generic_(CommandHandler[T], Generic[T]):
+        async def handle(self, command: T) -> None: ...
+
+    class NotAMessage:
+        pass
+
+    class Odd(CommandHandler[NotAMessage]):  # type: ignore[type-var]
+        async def handle(self, command: Any) -> None: ...
+
+    mediator = HandlerMediator()
+    for handler in (Bare(), Generic_(), Odd()):
+        with pytest.raises(IncompatibleHandlerError, match="declares no message type"):
+            mediator.add_handler(handler)
+    assert mediator.registered_types() == []
+
+
+def test_add_handler_still_checks_the_query_result() -> None:
+    from pyline import Query, QueryHandler
+
+    @dataclass
+    class Count(Query[int]):
+        pass
+
+    class Wrong(QueryHandler[Count, str]):
+        async def handle(self, query: Count) -> str:
+            return ""
+
+    with pytest.raises(IncompatibleHandlerError, match="returns str, but Count is a Query\\[int\\]"):
+        HandlerMediator().add_handler(Wrong())

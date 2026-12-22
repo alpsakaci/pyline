@@ -62,7 +62,7 @@ When an event is published, each subscribed handler runs in a background task cr
 With `EventBus(unit_of_work=uow)`, an event published inside a unit of work is registered as an `after_commit` callback instead of being dispatched: it reaches its handlers only once the outermost unit commits, and never if it rolls back. Outside a unit, it is dispatched at once. This makes "publish from the handler" safe by default: a handler cannot announce a change that did not happen, and event handlers can read what was committed.
 
 ### Transactional Outbox
-With `EventBus(unit_of_work=uow, outbox=store)`, an event published inside a unit is written to the store by a `before_commit` callback: inside the same transaction as the data, so both commit or neither does. An `OutboxRelay` reads pending events, delivers them with `EventBus.deliver` (which waits for the handlers) and marks them dispatched; it is woken by the commit and also polls, so events left by a stopped process are delivered on the next start. Delivery is at least once and handlers must be idempotent; an event that keeps failing is set aside after `max_attempts` (`mark_failed`), so it cannot block the outbox.
+With `EventBus(unit_of_work=uow, outbox=store)`, an event published inside a unit is written to the store by a `before_commit` callback: inside the same transaction as the data, so both commit or neither does. An `OutboxRelay` reads pending events, delivers them with `EventBus.deliver` (which waits for the handlers) and marks them dispatched; it is woken by the commit and also polls, so events left by a stopped process are delivered on the next start. Delivery is at least once and handlers must be idempotent; failed events are retried with exponential backoff without holding up the others, and an event that keeps failing is set aside after `max_attempts` (`mark_failed`).
 
 `OutboxStore` is a protocol of four methods that the application implements on its own database. PyLine opens no connection, defines no table and chooses no serialization format: it keeps no runtime dependencies, and any storage that can write the event atomically with the data fits. See [Durable Events](usage.md#durable-events-transactional-outbox).
 
@@ -85,12 +85,12 @@ PyLine uses Python's typing system on the mediator and event bus paths and is ch
 
 - `mediator.send` uses `@overload`: sending a `Command` returns `None`, sending a `Query[TResult]` returns `TResult`.
 - Handlers are generic in their message: `CommandHandler[TCommand]`, `QueryHandler[TQuery, TResult]`, `EventHandler[TEvent]`.
-- `register_handler` binds the message type to the handler, so a wrong pair is a type error; the `@register` decorator is checked at registration time instead.
+- `add_handler(handler)` and `@mediator.handler` read the message type from the handler itself, so there is no pair to get wrong; `register_handler(type, handler)` binds the two for type checkers, and `@register(type)` is checked when it runs.
 - `EventBus.subscribe` binds the event type to an `EventHandler[TEvent]` the same way, and rejects a wrong pair at subscription time too.
 - Registration also rejects a query handler whose declared result the query does not accept (`QueryHandler[CountOrders, str]` for a `Query[int]`). Type checkers cannot express this, so it is checked at registration, not by mypy.
 - Middlewares and event middlewares are protocols with positional parameters, so plain functions and classes fit them under any parameter names.
 
-A type checker then catches wrong messages, results and registrations before the code runs, and registration catches the rest at startup. One place is not covered: a `Pipe` passes values through an untyped `dict`.
+A type checker then catches wrong messages, results and registrations before the code runs, and registration catches the rest at startup. `Pipe` passes values through a `dict`, which type checkers cannot follow; `Pipe.check()` follows the fields of declared results instead, before any step runs, and values are checked against field types as each step starts.
 
 ## Design Decisions
 

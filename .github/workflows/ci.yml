@@ -34,6 +34,22 @@ jobs:
     - name: Run the examples
       run: for f in examples/*.py; do python "$f" > /dev/null; done
 
+  recipe:
+    # The FastAPI + SQLAlchemy recipe of the docs: type-checked and run end
+    # to end on SQLite (tests/test_recipe.py).
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
+      with:
+        python-version: '3.12'
+    - name: Install the recipe's dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install . pytest pytest-asyncio mypy fastapi "sqlalchemy[asyncio]" aiosqlite httpx
+    - name: Run the recipe
+      run: pytest -o addopts="" -rs tests/test_recipe.py
+
   docs:
     runs-on: ubuntu-latest
     steps:

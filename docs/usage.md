@@ -83,22 +83,40 @@ The mediator connects messages to handlers. Create a `HandlerMediator` and regis
 
 ### Registering Handlers
 
+A handler that declares its message type (`CommandHandler[RegisterUserCommand]`) can be registered with `add_handler`: the mediator reads the message type from the handler, so the two cannot be mismatched.
+
 ```python
 from pyline import HandlerMediator
 
 users = UserRepository()
 mediator = HandlerMediator()
-mediator.register_handler(RegisterUserCommand, RegisterUserHandler(users))
-mediator.register_handler(GetUserQuery, GetUserHandler(users))
+mediator.add_handler(RegisterUserHandler(users))  # for RegisterUserCommand
+mediator.add_handler(GetUserHandler(users))  # for GetUserQuery
+assert mediator.registered_types() == [RegisterUserCommand, GetUserQuery]
 ```
 
-The message type and the handler are bound together. Type checkers reject a wrong pair such as `register_handler(GetUserQuery, RegisterUserHandler(users))`, and so does pyline at registration time: a handler that declares its message type (`CommandHandler[RegisterUserCommand]`, `QueryHandler[GetUserQuery, ...]`) raises `IncompatibleHandlerError` (a `TypeError`) when registered for a type that is not that one or a subclass of it. A handler for a base type may serve its subclasses, but only where it is registered: the mediator resolves a message by its exact class, so `send(SubCommand(...))` raises `HandlerNotFoundError` until a handler is registered for `SubCommand` itself (see [Message Resolution](architecture.md#message-resolution); the `EventBus` works differently and delivers to base-class subscribers).
+A handler that declares no message type (a bare `CommandHandler`, or a generic one) raises `IncompatibleHandlerError` there; register it with `register_handler(message_type, handler)`, which names the type explicitly.
+
+With `register_handler` the message type and the handler are bound together. Type checkers reject a wrong pair such as `register_handler(GetUserQuery, RegisterUserHandler(users))`, and so does pyline at registration time: a handler that declares its message type (`CommandHandler[RegisterUserCommand]`, `QueryHandler[GetUserQuery, ...]`) raises `IncompatibleHandlerError` (a `TypeError`) when registered for a type that is not that one or a subclass of it. A handler for a base type may serve its subclasses, but only where it is registered: the mediator resolves a message by its exact class, so `send(SubCommand(...))` raises `HandlerNotFoundError` until a handler is registered for `SubCommand` itself (see [Message Resolution](architecture.md#message-resolution); the `EventBus` works differently and delivers to base-class subscribers).
 
 Registration also checks a query handler's result type against the query's: `class CountOrdersHandler(QueryHandler[CountOrders, str])` cannot be registered when `CountOrders` is a `Query[int]`, because `send` would promise an `int`. Subtypes are accepted (`bool` for `int`, `str` for `str | None`, `list[str]` for `Sequence[str]`). The check is conservative: results involving `Any`, type variables (generic queries), `Literal` and other special forms are not checked. Type checkers cannot express this pairing, so it is a registration-time check only.
 
 ### Decorator Registration
 
-`@mediator.register(MessageType, *args, **kwargs)` creates the handler with the given constructor arguments and registers it, next to the handler's definition:
+`@mediator.handler` creates a handler that takes no constructor arguments and registers it for the message type it declares, next to its definition. The decorated class keeps its own type:
+
+```python
+@dataclass
+class PingQuery(Query[str]):
+    pass
+
+@mediator.handler
+class PingHandler(QueryHandler[PingQuery, str]):
+    async def handle(self, query: PingQuery) -> str:
+        return "pong"
+```
+
+`@mediator.register(MessageType, *args, **kwargs)` names the message type and passes constructor arguments to the handler:
 
 ```python
 @dataclass
@@ -115,7 +133,7 @@ class DeactivateUserHandler(CommandHandler[DeactivateUserCommand]):
         user["active"] = False
 ```
 
-The decorator is checked at registration time only: a type checker cannot check it without losing the decorated class's own type. Registering in one place with `register_handler` keeps the wiring visible and fully type-checked, which suits applications; the decorator suits small scripts.
+Its pairing of message type and handler is checked when the decorator runs, not by type checkers; `@mediator.handler`, `add_handler` and `register_handler` are checked by both. Registering in one place (`add_handler` in the composition root) keeps the wiring visible, which suits applications; the decorators suit small scripts.
 
 ### Your Own Mediator Instance
 
@@ -259,7 +277,7 @@ Pipelines chain several commands and queries into one flow, feeding each step fr
 Each step is a message class. Its fields are filled from the context keys with the same names, and a query's result is merged back into the context for the next steps. Here the middle step turns `username` into the `user_id` that `GetUserQuery` needs:
 
 ```python
-from pyline import Pipe
+from pyline import Pipe, PipelineError
 
 @dataclass
 class FindUserIdQuery(Query[dict[str, int]]):
@@ -272,7 +290,7 @@ class FindUserIdHandler(QueryHandler[FindUserIdQuery, dict[str, int]]):
     async def handle(self, query: FindUserIdQuery) -> dict[str, int]:
         return {"user_id": await self.users.find_id(query.username)}
 
-mediator.register_handler(FindUserIdQuery, FindUserIdHandler(users))
+mediator.add_handler(FindUserIdHandler(users))
 
 pipe = Pipe(
     name="Registration",
@@ -287,6 +305,22 @@ print(final_context["user_id"], final_context["email"])
 
 `run()` returns the final context of that run (also kept in `pipe.context`). Each run starts from a copy of the initial context: the dict you pass in is never changed, so the same pipe can be run again, or concurrently, and gives the same result each time. A run that fails leaves `pipe.context` at the last finished run. `mediator=` is required: the mediator the steps are registered on.
 
+Before the first step, `run()` calls `pipe.check()`, which you can also call at startup or in a test. It follows the fields: each step's required fields must come from the initial context or from the declared result of an earlier query (`Query[UserDto]` with a dataclass or a `TypedDict` lists its fields). A pipe wired wrong fails before any command runs, instead of halfway. After a query whose result type lists no fields (`Query[dict[str, int]]` above), the later steps are checked when they run.
+
+```python
+pipe.check()  # the wiring above is complete
+
+broken = Pipe("Broken", {"username": "x"}, [GetUserQuery], mediator=mediator)
+try:
+    broken.check()
+except PipelineError as error:
+    assert "missing required parameters in context: user_id" in str(error)
+else:
+    raise AssertionError("expected PipelineError")
+```
+
+Before each step, the values taken from the context are checked against the step's field types (`int` where `int` is declared, an `int` also for a `float`; only the outer type of `list[int]` and the like). A wrong value raises `PipelineError` naming the field, instead of reaching the handler.
+
 ### Automatic Result Propagation
 If a step returns a result, it is merged into the pipeline's `context`, and later steps can use the new values. The result can be:
 
@@ -295,14 +329,14 @@ If a step returns a result, it is merged into the pipeline's `context`, and late
 - Any object with a `__dict__`
 - Any object using `__slots__`
 
-If a step returns any other type, or a required field of a step is missing from the `context`, `run()` raises `PipelineError` naming the step and the missing keys.
+If a step returns any other type, a required field of a step is missing from the `context`, or a value has the wrong type, `run()` raises `PipelineError` naming the step and the field.
 
 ### Limits of `Pipe`
 
-The shared context is a plain `dict[str, Any]`, so a pipeline gives up the type safety the rest of pyline has:
+The shared context is a plain `dict[str, Any]`, so a pipeline is checked by `check()` and at run time, not by the type checker:
 
-- **Matched by name only.** Step fields are filled from context keys with the same name. A type checker cannot see that `GetUserQuery.user_id` is fed by the previous step, so renaming a field breaks the pipeline only at runtime.
-- **Values are not checked.** A missing required key raises `PipelineError`, but a key holding the wrong type (`"42"` instead of `42`) is passed to the step as is.
+- **Matched by name.** Step fields are filled from context keys with the same name. A type checker cannot see that `GetUserQuery.user_id` is fed by the previous step; `check()` can, when results declare their fields (call it in a test).
+- **Shallow value checks.** Values are checked against the outer field type only: a `list[str]` passes for a `list[int]` field.
 - **Results overwrite.** Each result is merged into the context with `dict.update`; a later step silently replaces an earlier value with the same key.
 - **No transaction or compensation.** Steps run one by one; if step 3 fails, the effects of steps 1 and 2 stay. With a `UnitOfWork` middleware, each step commits on its own.
 
@@ -593,9 +627,10 @@ assert shipping.shipped == [1, 3]
 What the outbox guarantees, and what it asks of you:
 
 - **At least once.** An event is marked dispatched only after all of its handlers succeeded. If one fails, the event stays pending and is delivered again, to all of its handlers, on a later pass; so is an event whose process stopped before `mark_dispatched`. Handlers must be idempotent; `event.event_id` is a natural key.
-- **Mostly in order, one at a time.** The relay delivers a batch in the order `pending` returns it, one event after another. A failed event stays pending while the rest of the batch goes on, and the relay reads no further batch until its next pass; so a retried event arrives after later ones, and handlers must not rely on strict order.
-- **Events that keep failing are set aside.** After `max_attempts` failed deliveries (10 by default) the relay calls `mark_failed` and logs the event (logger `pyline.outbox`), so it cannot block the others. Attempts are counted in memory by the relay, so a restart starts the count over. To retry a set-aside event, clear its failed flag in your store.
-- **Several processes.** Each process may run a relay; make `pending` claim its rows (for example `SELECT ... FOR UPDATE SKIP LOCKED`) or run the relay in one process only.
+- **Mostly in order, one at a time.** The relay delivers events in the order `pending` returns them, one after another, and tries each at most once per pass. A failed event stays pending while the others go on, so a retried event arrives after later ones: handlers must not rely on strict order.
+- **Retries back off.** A failed event is retried after `backoff` seconds (1 by default), doubled after each failure up to `max_backoff` (300). Events waiting for their retry do not hold up the others, and `run` wakes up when a retry is due.
+- **Events that keep failing are set aside.** After `max_attempts` failed deliveries (10 by default) the relay calls `mark_failed` and logs the event (logger `pyline.outbox`). The relay counts failures in memory, so a restart starts over; give your store a `record_failure(event_id)` method returning the count so far (the `OutboxFailureCounter` protocol) to keep the count in the database. To retry a set-aside event, clear its failed flag in your store.
+- **Several processes.** Each process may run a relay if `pending` claims the events it returns, so that two relays do not deliver the same one at once; the [recipe](recipes.md#durable-events-outbox) does it with a lease column that works on any SQL database. Otherwise, run the relay in one process only.
 - **Events outside a unit** (published before any `send`, or from an event handler with no `UnitOfWork` middleware) are not stored: they are dispatched at once, in memory.
 - For tests, `InMemoryOutboxStore` keeps events in a list. It takes no part in transactions, so it is not durable.
 

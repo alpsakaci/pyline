@@ -284,3 +284,178 @@ def test_pipe_module_does_not_import_the_global_mediator():
 
     assert not hasattr(pyline.pipe, "default_mediator")
     assert not hasattr(pyline.pipe, "mediator")
+
+
+# --- Wiring check and value types (PY-47) ---------------------------------------
+
+from typing import Any as _Any, Literal as _Literal, NewType as _NewType, Protocol as _Protocol, TypedDict as _TypedDict, TypeVar as _TypeVar
+
+
+@dataclass
+class Placed(Command):
+    order_id: int
+
+
+@dataclass
+class PriceDto:
+    price: float
+
+
+@dataclass
+class GetPrice(Query[PriceDto]):
+    order_id: int
+
+
+@dataclass
+class Charge(Command):
+    order_id: int
+    price: float
+
+
+class PriceDict(_TypedDict):
+    price: float
+
+
+@dataclass
+class GetPriceDict(Query[PriceDict]):
+    order_id: int
+
+
+@dataclass
+class GetAnything(Query[dict[str, _Any]]):
+    order_id: int
+
+
+def _wired_mediator(log: list[str]) -> HandlerMediator:
+    m = HandlerMediator()
+
+    class PlacedHandler(CommandHandler[Placed]):
+        async def handle(self, command: Placed) -> None:
+            log.append("placed")
+
+    class PriceHandler(QueryHandler[GetPrice, PriceDto]):
+        async def handle(self, query: GetPrice) -> PriceDto:
+            return PriceDto(price=9.5)
+
+    class PriceDictHandler(QueryHandler[GetPriceDict, PriceDict]):
+        async def handle(self, query: GetPriceDict) -> PriceDict:
+            return {"price": 3}
+
+    class AnythingHandler(QueryHandler[GetAnything, dict[str, _Any]]):
+        async def handle(self, query: GetAnything) -> dict[str, _Any]:
+            return {"price": "free"}
+
+    class ChargeHandler(CommandHandler[Charge]):
+        async def handle(self, command: Charge) -> None:
+            log.append(f"charged {command.price}")
+
+    for handler in (PlacedHandler(), PriceHandler(), PriceDictHandler(), AnythingHandler(), ChargeHandler()):
+        m.add_handler(handler)
+    return m
+
+
+@pytest.mark.asyncio
+async def test_check_follows_declared_results() -> None:
+    log: list[str] = []
+    m = _wired_mediator(log)
+    for query in (GetPrice, GetPriceDict):
+        pipe = Pipe("ok", {"order_id": 1}, [Placed, query, Charge], mediator=m)
+        pipe.check()
+        await pipe.run()
+    assert log == ["placed", "charged 9.5", "placed", "charged 3"]  # an int is fine for a float
+
+
+@pytest.mark.asyncio
+async def test_miswired_pipe_fails_before_any_step_runs() -> None:
+    log: list[str] = []
+    pipe = Pipe("no price", {"order_id": 1}, [Placed, Charge], mediator=_wired_mediator(log))
+
+    with pytest.raises(PipelineError, match="Step 'Charge' is missing required parameters in context: price"):
+        pipe.check()
+    with pytest.raises(PipelineError, match="Charge"):
+        await pipe.run()
+    assert log == []  # Placed did not run
+
+
+def test_check_rejects_non_dataclass_step() -> None:
+    class NotADataclass(Command):
+        pass
+
+    with pytest.raises(PipelineError, match="Step NotADataclass must be a dataclass"):
+        Pipe("x", {}, [NotADataclass], mediator=HandlerMediator()).check()
+
+
+@pytest.mark.asyncio
+async def test_undeclared_result_stops_the_check_and_values_are_checked_when_run() -> None:
+    log: list[str] = []
+    pipe = Pipe("loose", {"order_id": 1}, [GetAnything, Charge], mediator=_wired_mediator(log))
+    pipe.check()  # GetAnything may provide "price": cannot tell
+
+    with pytest.raises(PipelineError, match="Step 'Charge' expects price of type float, got str: 'free'"):
+        await pipe.run()
+    assert log == []
+
+
+@pytest.mark.asyncio
+async def test_wrong_initial_value_type_is_reported() -> None:
+    pipe = Pipe("bad id", {"order_id": "1"}, [Placed], mediator=_wired_mediator([]))
+    with pytest.raises(PipelineError, match="expects order_id of type int, got str: '1'"):
+        await pipe.run()
+
+
+UserId = _NewType("UserId", int)
+T = _TypeVar("T")
+
+
+class Named(_Protocol):
+    name: str
+
+
+@pytest.mark.parametrize(
+    ("hint", "good", "bad"),
+    [
+        (int | None, None, "x"),
+        (_Literal["a", "b"], "a", "c"),
+        (UserId, 5, "5"),
+        (list[int], [1], (1,)),
+        (complex, 1.5, "1"),
+        (type(None), None, 0),
+    ],
+)
+def test_conforms(hint: _Any, good: _Any, bad: _Any) -> None:
+    from pyline.pipe import _conforms
+
+    assert _conforms(good, hint) and not _conforms(bad, hint)
+
+
+@pytest.mark.parametrize("hint", [_Any, T, Named, "Unresolved"])
+def test_conforms_accepts_what_it_cannot_check(hint: _Any) -> None:
+    from pyline.pipe import _conforms
+
+    assert _conforms(object(), hint)
+
+
+def test_unresolvable_annotations_are_not_checked() -> None:
+    from pyline.pipe import _check_types
+
+    @dataclass
+    class Later(Command):
+        value: "NotDefinedAnywhere"  # type: ignore[name-defined]  # noqa: F821
+
+    _check_types(Later, {"value": object()})
+
+
+def test_hint_names() -> None:
+    from pyline.pipe import _hint_name
+
+    assert _hint_name(int) == "int"
+    assert _hint_name(int | None) == "int | None"
+    assert _hint_name(_Literal["a"]) == "Literal['a']"
+
+
+def test_context_to_params_rejects_non_dataclass_step() -> None:
+    class Plain(Command):
+        pass
+
+    with pytest.raises(PipelineError, match="Step Plain must be a dataclass"):
+        Pipe("x", {}, [], mediator=HandlerMediator()).context_to_params(Plain)

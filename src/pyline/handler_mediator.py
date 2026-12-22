@@ -1,11 +1,13 @@
-from typing import Any, Iterable, TypeVar, overload
-from ._generics import check_declared_type
+from typing import Any, Callable, Iterable, TypeVar, overload
+from ._generics import check_declared_type, declared_message_type
 from .command import Command, CommandHandler, TCommand
 from .query import Query, QueryHandler, TQuery
 from .exceptions import HandlerNotFoundError, IncompatibleHandlerError
 from .middleware import CallNext, Message, Middleware
 
 TResult = TypeVar("TResult")
+_T = TypeVar("_T")
+_THandler = TypeVar("_THandler", bound="CommandHandler[Any] | QueryHandler[Any, Any]")
 
 
 class HandlerMediator:
@@ -75,6 +77,58 @@ class HandlerMediator:
         check_declared_type(component, handler)
         self.handlers[component] = handler
 
+    def add_handler(self, handler: CommandHandler[Any] | QueryHandler[Any, Any]) -> None:
+        """
+        Registers a handler for the message type it declares.
+
+        `add_handler(CreateUserHandler(users))` registers the handler for
+        `CreateUser` when it is a `CommandHandler[CreateUser]`: the message
+        type is read from the handler, so it cannot be paired with the wrong
+        one. Prefer it to `register_handler` for handlers that declare their
+        message type.
+
+        Args:
+            handler (CommandHandler | QueryHandler): A handler whose class
+                declares its message type, such as `CommandHandler[CreateUser]`
+                or `QueryHandler[GetUser, UserDto]`.
+
+        Raises:
+            IncompatibleHandlerError: If the handler does not declare a
+                concrete message type (a bare `CommandHandler`, or one
+                parameterized by a type variable), or if a query handler's
+                declared result does not fit the query.
+        """
+        component = declared_message_type(handler, (CommandHandler, QueryHandler))
+        if component is None or not issubclass(component, (Command, Query)):
+            raise IncompatibleHandlerError(
+                f"{type(handler).__name__} declares no message type; subclass "
+                "CommandHandler[YourCommand] or QueryHandler[YourQuery, Result], "
+                "or use register_handler(message_type, handler)"
+            )
+        self.register_handler(component, handler)
+
+    def handler(self, cls: type[_THandler]) -> type[_THandler]:
+        """
+        Class decorator: creates the handler (with no arguments) and registers
+        it for the message type it declares, like `add_handler`.
+
+        The decorated class keeps its own type. For a handler that needs
+        dependencies, call `add_handler(Handler(deps))` where the
+        application is wired instead.
+
+        Example:
+            ```python
+            @mediator.handler
+            class CreateUserHandler(CommandHandler[CreateUser]):
+                async def handle(self, command: CreateUser) -> None: ...
+            ```
+
+        Raises:
+            IncompatibleHandlerError: As `add_handler`.
+        """
+        self.add_handler(cls())
+        return cls
+
     def has_handler(self, component: type[Command | Query[Any]]) -> bool:
         """
         Tells whether a handler is registered for a command or query type.
@@ -99,9 +153,16 @@ class HandlerMediator:
         """
         return list(self.handlers)
 
-    def register(self, component: type[Command | Query[Any]], *args: Any, **kwargs: Any) -> Any:
+    def register(
+        self, component: type[Command | Query[Any]], *args: Any, **kwargs: Any
+    ) -> Callable[[_T], _T]:
         """
         A decorator to register a handler for a specific command or query type.
+
+        The pairing of `component` and the handler is checked when the
+        decorator runs, not by type checkers; `@mediator.handler` (which reads
+        the message type from the handler) or `register_handler` are checked
+        by both.
 
         Args:
             component (type[Command | Query]): The class of the command or query.
@@ -111,12 +172,9 @@ class HandlerMediator:
         Returns:
             A decorator function that registers the handler.
         """
-        def decorator(handler: Any) -> Any:
-            if isinstance(handler, type):
-                instance = handler(*args, **kwargs)
-                self.register_handler(component, instance)
-            else:
-                self.register_handler(component, handler)
+        def decorator(handler: _T) -> _T:
+            instance: Any = handler(*args, **kwargs) if isinstance(handler, type) else handler
+            self.register_handler(component, instance)
             return handler
         return decorator
     

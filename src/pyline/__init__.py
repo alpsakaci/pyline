@@ -13,11 +13,11 @@ from .exceptions import (
     NoActiveUnitOfWorkError,
     PipelineError,
 )
-from .outbox import InMemoryOutboxStore, OutboxRelay, OutboxStore
+from .outbox import InMemoryOutboxStore, OutboxFailureCounter, OutboxRelay, OutboxStore
 from .unit_of_work import AfterCommit, BeforeCommit, UnitOfWork
 from .pipe import Pipe
 
-__version__ = "5.0.0"
+__version__ = "5.1.0"
 
 __all__ = [
     "AfterCommit",
@@ -39,6 +39,7 @@ __all__ = [
     "Message",
     "Middleware",
     "NoActiveUnitOfWorkError",
+    "OutboxFailureCounter",
     "OutboxRelay",
     "OutboxStore",
     "Pipe",

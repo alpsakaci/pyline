@@ -18,6 +18,7 @@ from pyline import (
     HandlerMediator,
     InMemoryOutboxStore,
     NoActiveUnitOfWorkError,
+    OutboxFailureCounter,
     OutboxRelay,
     OutboxStore,
     UnitOfWork,
@@ -361,18 +362,6 @@ async def test_relay_reads_batches_until_empty(app: App) -> None:
 
 
 @pytest.mark.asyncio
-async def test_failed_event_stays_pending_and_is_retried(app: App) -> None:
-    app.recorder.fail_times = 1
-    await app.mediator.send(Register(["alp", "ada"]))
-    relay = OutboxRelay(app.store, app.bus, batch_size=1)
-
-    assert await relay.dispatch_pending() == 0  # "alp" failed: stop, retry later
-    assert app.recorder.names == []
-    assert await relay.dispatch_pending() == 2
-    assert app.recorder.names == ["alp", "ada"]
-
-
-@pytest.mark.asyncio
 async def test_relay_run_wakes_on_commit(app: App) -> None:
     relay = OutboxRelay(app.store, app.bus, interval=60)  # only the commit can wake it in time
     task = asyncio.create_task(relay.run())
@@ -424,10 +413,32 @@ async def test_relay_run_logs_store_errors_and_keeps_going(caplog: pytest.LogCap
 
 
 @pytest.mark.asyncio
+async def test_failed_event_is_retried_and_does_not_hold_up_the_others(app: App) -> None:
+    app.recorder.fail_times = 1
+    await app.mediator.send(Register(["alp", "ada"]))
+    relay = OutboxRelay(app.store, app.bus, batch_size=1, backoff=0)
+
+    assert await relay.dispatch_pending() == 1  # "alp" failed once; "ada" still delivered
+    assert app.recorder.names == ["ada"]
+    assert await relay.dispatch_pending() == 1  # retried on the next pass
+    assert app.recorder.names == ["ada", "alp"]
+
+
+@pytest.mark.asyncio
+async def test_each_event_is_tried_once_per_pass(app: App) -> None:
+    app.recorder.fail_times = 1_000
+    await app.mediator.send(Register(["a", "b", "c"]))
+    relay = OutboxRelay(app.store, app.bus, batch_size=1, backoff=0)
+
+    assert await relay.dispatch_pending() == 0
+    assert relay._attempts == {e.event_id: 1 for e in app.db.transactions[0].events}
+
+
+@pytest.mark.asyncio
 async def test_event_that_keeps_failing_is_set_aside(app: App, caplog: pytest.LogCaptureFixture) -> None:
     app.recorder.fail_times = 1_000  # every delivery fails
     await app.mediator.send(Register(["poison"]))
-    relay = OutboxRelay(app.store, app.bus, max_attempts=3)
+    relay = OutboxRelay(app.store, app.bus, max_attempts=3, backoff=0)
 
     for _ in range(2):
         assert await relay.dispatch_pending() == 0
@@ -437,6 +448,7 @@ async def test_event_that_keeps_failing_is_set_aside(app: App, caplog: pytest.Lo
     poison = app.db.transactions[0].events[0]
     assert app.db.failed == {poison.event_id}
     assert await app.store.pending(10) == []
+    assert relay._attempts == {} and relay._retry_at == {}
     assert f"Event UserRegistered {poison.event_id} failed 3 times; set aside with mark_failed" in caplog.text
 
     app.recorder.fail_times = 0
@@ -446,31 +458,115 @@ async def test_event_that_keeps_failing_is_set_aside(app: App, caplog: pytest.Lo
 
 
 @pytest.mark.asyncio
-async def test_full_batch_of_failing_events_no_longer_blocks(app: App) -> None:
-    app.recorder.fail_times = 4  # the first two events fail twice each
+async def test_full_batch_of_failing_events_does_not_block(app: App) -> None:
+    app.recorder.fail_times = 2  # "a" and "b" fail once each
     await app.mediator.send(Register(["a", "b"]))
     await app.mediator.send(Register(["c"]))
-    relay = OutboxRelay(app.store, app.bus, batch_size=2, max_attempts=2)
+    relay = OutboxRelay(app.store, app.bus, batch_size=2, backoff=0)
 
-    assert await relay.dispatch_pending() == 0  # a, b fail; c is not read yet
-    assert await relay.dispatch_pending() == 1  # a, b set aside; c delivered
+    assert await relay.dispatch_pending() == 1  # a, b failed; c still read and delivered
     assert app.recorder.names == ["c"]
-    assert len(app.db.failed) == 2
+    assert await relay.dispatch_pending() == 2
+    assert app.recorder.names == ["c", "a", "b"]
 
 
 @pytest.mark.asyncio
 async def test_success_after_a_failure_resets_the_count(app: App) -> None:
     app.recorder.fail_times = 1
     await app.mediator.send(Register(["alp"]))
-    relay = OutboxRelay(app.store, app.bus, max_attempts=2)
+    relay = OutboxRelay(app.store, app.bus, max_attempts=2, backoff=0)
 
     assert await relay.dispatch_pending() == 0
     assert await relay.dispatch_pending() == 1
     assert app.db.failed == set()
-    assert relay._attempts == {}
+    assert relay._attempts == {} and relay._retry_at == {}
 
 
-@pytest.mark.parametrize("kwargs", [{"batch_size": 0}, {"interval": 0}, {"max_attempts": 0}])
+@pytest.mark.asyncio
+async def test_backoff_doubles_up_to_the_cap(app: App) -> None:
+    app.recorder.fail_times = 1_000
+    await app.mediator.send(Register(["alp"]))
+    relay = OutboxRelay(app.store, app.bus, backoff=0.05, max_backoff=0.1)
+    loop = asyncio.get_running_loop()
+    waits: list[float] = []
+
+    for _ in range(3):
+        start = loop.time()
+        await relay.dispatch_pending()
+        waits.append(round(max(relay._retry_at.values()) - start, 2))
+        assert await relay.dispatch_pending() == 0  # not due: skipped, no new attempt
+        await asyncio.sleep(relay.next_retry_in() or 0)
+
+    assert waits == [0.05, 0.1, 0.1]
+    assert list(relay._attempts.values()) == [3]
+
+
+@pytest.mark.asyncio
+async def test_next_retry_in() -> None:
+    relay = OutboxRelay(InMemoryOutboxStore(), EventBus(), backoff=5)
+    assert relay.next_retry_in() is None
+    relay._retry_at[UserRegistered(name="x").event_id] = asyncio.get_running_loop().time() - 1
+    assert relay.next_retry_in() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_run_wakes_when_a_retry_is_due(app: App) -> None:
+    app.recorder.fail_times = 1
+    await app.mediator.send(Register(["alp"]))
+    relay = OutboxRelay(app.store, app.bus, interval=60, backoff=0.02)
+    task = asyncio.create_task(relay.run())
+    try:
+        for _ in range(100):
+            if app.recorder.names:
+                break
+            await asyncio.sleep(0.01)
+        assert app.recorder.names == ["alp"]  # retried long before interval
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+@pytest.mark.asyncio
+async def test_store_can_count_failures(app: App) -> None:
+    counts: dict[UUID, int] = {}
+
+    class CountingStore(TransactionalStore):
+        async def record_failure(self, event_id: UUID) -> int:
+            counts[event_id] = counts.get(event_id, 0) + 1
+            return counts[event_id]
+
+    store = CountingStore(app.db, app.uow)
+    assert isinstance(store, OutboxFailureCounter)
+    app.recorder.fail_times = 1_000
+    await app.mediator.send(Register(["poison"]))
+
+    await OutboxRelay(store, app.bus, max_attempts=2, backoff=0).dispatch_pending()
+    restarted = OutboxRelay(store, app.bus, max_attempts=2, backoff=0)  # memory is gone
+    await restarted.dispatch_pending()
+
+    assert list(counts.values()) == [2]
+    assert len(app.db.failed) == 1
+    assert restarted._attempts == {}
+
+
+@pytest.mark.asyncio
+async def test_relay_forgets_events_finished_elsewhere(app: App) -> None:
+    app.recorder.fail_times = 1
+    await app.mediator.send(Register(["alp"]))
+    relay = OutboxRelay(app.store, app.bus, backoff=0)
+    await relay.dispatch_pending()
+    assert relay._retry_at
+
+    await OutboxRelay(app.store, app.bus).dispatch_pending()  # another process delivers it
+    await relay.dispatch_pending()
+    assert relay._retry_at == {} and relay._attempts == {}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"batch_size": 0}, {"interval": 0}, {"max_attempts": 0}, {"backoff": -1}, {"backoff": 10, "max_backoff": 5}],
+)
 def test_relay_rejects_bad_settings(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):
         OutboxRelay(InMemoryOutboxStore(), EventBus(), **kwargs)  # type: ignore[arg-type]
@@ -513,5 +609,5 @@ async def test_in_memory_store() -> None:
 
 
 def test_outbox_names_are_exported() -> None:
-    for name in ("OutboxStore", "OutboxRelay", "InMemoryOutboxStore", "BeforeCommit"):
+    for name in ("OutboxStore", "OutboxRelay", "InMemoryOutboxStore", "BeforeCommit", "OutboxFailureCounter"):
         assert name in pyline.__all__

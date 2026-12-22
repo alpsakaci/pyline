@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [5.1.0] - 2026-12-22
+### Added
+- `HandlerMediator.add_handler(handler)`: registers a handler for the message type it declares (`CommandHandler[CreateUser]` → `CreateUser`), so the two cannot be mismatched; `IncompatibleHandlerError` for a handler that declares none.
+- `@mediator.handler`: class decorator that creates the handler and registers it like `add_handler`; the decorated class keeps its own type.
+- `Pipe.check()`: verifies, without sending anything, that each step's required fields come from the initial context or from the declared result (dataclass or `TypedDict`) of an earlier query. `run()` calls it first, so a mis-wired pipe fails before any step runs.
+- `OutboxRelay(backoff=1.0, max_backoff=300.0)`: failed events are retried after an exponential backoff, and `run` wakes up when a retry is due. `OutboxRelay.next_retry_in()`.
+- `OutboxFailureCounter` protocol: a store with `record_failure(event_id)` counts failed deliveries itself, so the count survives restarts and is shared by relays in several processes.
+- CI `recipe` job: the FastAPI + SQLAlchemy recipe is type-checked and run end to end on SQLite (`tests/test_recipe.py`), including two relays and an expired lease.
+
+### Changed
+- `Pipe` checks each value taken from the context against the step's field type (outer type only; an `int` is accepted for a `float`) and raises `PipelineError` naming the field, where a wrong value used to reach the handler.
+- `OutboxRelay` tries each pending event at most once per `dispatch_pending`, and events waiting for a retry no longer hold up the others: it reads past them instead of ending the pass.
+- `@mediator.register(...)` keeps the decorated class's type for type checkers (it returned `Any`).
+
+### Documentation
+- Registration with `add_handler` and `@mediator.handler` (README, usage, recipe); `Pipe.check()` and value checks.
+- Outbox: backoff, failure counting in the store, and a lease column (`claimed_until`) in the recipe's store so several processes can run relays.
+
 ## [5.0.0] - 2026-12-22
 Removes what 4.x kept for backward compatibility and completes the outbox. See [Upgrading to 5.0](https://alpsakaci.github.io/pyline/upgrading/).
 

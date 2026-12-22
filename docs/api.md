@@ -58,6 +58,8 @@ PyLine creates no instances of its own: build each `HandlerMediator` and `EventB
 
 ::: pyline.outbox.OutboxRelay
 
+::: pyline.outbox.OutboxFailureCounter
+
 ::: pyline.outbox.InMemoryOutboxStore
 
 ## Pipeline
