@@ -56,6 +56,7 @@ print(asyncio.run(mediator.send(Greet("Alp"))))  # Hello, Alp!  (typed as str)
 - [Usage Guide](usage.md): every feature in detail.
 - [Testing](testing.md): test handlers, transactions and events.
 - [Integration Recipe](recipes.md): FastAPI and SQLAlchemy.
+- [AI Agents](ai-agents.md): the guide that ships with the package for coding agents.
 - [Errors and Logging](errors.md): what each error means and what PyLine logs.
 - [Architecture](architecture.md): the design decisions.
 - [API Reference](api.md) and [Changelog](changelog.md).

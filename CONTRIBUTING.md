@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to PyLine!
 
+AI agents: start with [AGENTS.md](AGENTS.md).
+
 ## Development Setup
 
 1. Clone the repository.
@@ -22,6 +24,7 @@ The docs site is built with MkDocs from `docs/` and deployed to GitHub Pages on 
 - **Examples are tested.** `tests/test_docs.py` joins the ```` ```python ```` blocks of `README.md` and each page in `docs/`, in order, into one module that must pass `mypy --strict` and run. A page marked `<!-- docs-test: pytest -->` runs with pytest instead. Write examples that build on the earlier blocks of the same page and run without network or database.
 - A block that cannot run (it needs a database or a web framework, or shows code that fails on purpose) is preceded by `<!-- docs-test: skip (reason) -->`; the reason is required. Check such blocks by hand and say how in the page. The recipe page is the exception: `tests/test_recipe.py` type-checks and runs its blocks (skipped locally unless `fastapi`, `sqlalchemy[asyncio]`, `aiosqlite` and `httpx` are installed; the CI `recipe` job installs them).
 - The API reference is generated from docstrings (Google style: `Args:`, `Returns:`, `Raises:`). Public classes, functions and type aliases need one.
+- `src/pyline/AGENTS.md`, the guide for AI agents in projects that use PyLine, ships in the package and is included in the docs site. Its example is tested too, and it must name every public export.
 - Write plainly: say what something does and when to use it; link to the [Errors and Logging](https://alpsakaci.github.io/pyline/errors/) page rather than repeating it.
 
 ## Pull Request Process

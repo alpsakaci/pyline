@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [5.2.0] - 2026-12-23
+### Added
+- `pyline/AGENTS.md`: a guide for AI coding agents in projects that use PyLine (rules, a complete example, surprising behaviour, errors, testing), shipped in the package so it matches the installed version. The [AI Agents](https://alpsakaci.github.io/pyline/ai-agents/) page shows it and how to point an agent at it.
+- `AGENTS.md` (and `CLAUDE.md`, which imports it) at the repository root, for agents working on PyLine itself.
+
 ## [5.1.0] - 2026-12-22
 ### Added
 - `HandlerMediator.add_handler(handler)`: registers a handler for the message type it declares (`CommandHandler[CreateUser]` → `CreateUser`), so the two cannot be mismatched; `IncompatibleHandlerError` for a handler that declares none.

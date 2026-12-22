@@ -54,7 +54,7 @@ version = { attr = "pyline.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-pyline = ["py.typed"]
+pyline = ["py.typed", "AGENTS.md"]
 
 [tool.black]
 line-length = 100

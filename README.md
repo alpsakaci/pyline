@@ -180,7 +180,7 @@ asyncio.run(publish_events())
 
 ## Documentation
 
-[alpsakaci.github.io/pyline](https://alpsakaci.github.io/pyline/): [Getting Started](https://alpsakaci.github.io/pyline/getting-started/), [Usage Guide](https://alpsakaci.github.io/pyline/usage/), [Testing](https://alpsakaci.github.io/pyline/testing/), [FastAPI and SQLAlchemy recipe](https://alpsakaci.github.io/pyline/recipes/), [Errors and Logging](https://alpsakaci.github.io/pyline/errors/), [API Reference](https://alpsakaci.github.io/pyline/api/) and the [Changelog](https://alpsakaci.github.io/pyline/changelog/).
+[alpsakaci.github.io/pyline](https://alpsakaci.github.io/pyline/): [Getting Started](https://alpsakaci.github.io/pyline/getting-started/), [Usage Guide](https://alpsakaci.github.io/pyline/usage/), [Testing](https://alpsakaci.github.io/pyline/testing/), [FastAPI and SQLAlchemy recipe](https://alpsakaci.github.io/pyline/recipes/), [AI Agents](https://alpsakaci.github.io/pyline/ai-agents/), [Errors and Logging](https://alpsakaci.github.io/pyline/errors/), [API Reference](https://alpsakaci.github.io/pyline/api/) and the [Changelog](https://alpsakaci.github.io/pyline/changelog/).
 
 ## Contributing
 

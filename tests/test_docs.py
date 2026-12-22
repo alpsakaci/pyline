@@ -1,5 +1,5 @@
 """
-Runs the Python examples of README.md and docs/*.md.
+Runs the Python examples of README.md, docs/*.md and the packaged agent guide.
 
 The ```python blocks of a page are joined, in order, into one module that must
 pass `mypy --strict` and run without errors (pages build on their earlier
@@ -18,11 +18,14 @@ from pathlib import Path
 
 import pytest
 
+import pyline
+
 mypy_api = pytest.importorskip("mypy.api")
 
 ROOT = Path(__file__).parent.parent
 SRC = ROOT / "src"
-PAGES = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+AGENT_GUIDE = SRC / "pyline" / "AGENTS.md"
+PAGES = [ROOT / "README.md", AGENT_GUIDE, *sorted((ROOT / "docs").glob("*.md"))]
 
 BLOCK = re.compile(
     r"(?:<!--\s*docs-test:\s*(?P<directive>[^>]*?)\s*-->\s*\n)?^```python\n(?P<code>.*?)^```",
@@ -97,3 +100,9 @@ def test_skip_directive_skips_the_block(tmp_path: Path) -> None:
         "```python\nx = 1\n```\n\n<!-- docs-test: skip (needs a database) -->\n```python\ny = 2\n```\n"
     )
     assert _blocks(page) == ["x = 1\n"]
+
+
+def test_agent_guide_names_every_public_export() -> None:
+    text = AGENT_GUIDE.read_text(encoding="utf-8")
+    missing = [name for name in pyline.__all__ if f"`{name}`" not in text]
+    assert not missing, f"src/pyline/AGENTS.md does not mention: {', '.join(missing)}"

@@ -17,7 +17,7 @@ from .outbox import InMemoryOutboxStore, OutboxFailureCounter, OutboxRelay, Outb
 from .unit_of_work import AfterCommit, BeforeCommit, UnitOfWork
 from .pipe import Pipe
 
-__version__ = "5.1.0"
+__version__ = "5.2.0"
 
 __all__ = [
     "AfterCommit",

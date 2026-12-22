@@ -73,6 +73,7 @@ nav:
       - Usage Guide: usage.md
       - Testing: testing.md
       - "Recipe: FastAPI and SQLAlchemy": recipes.md
+      - AI Agents: ai-agents.md
   - Reference:
       - Errors and Logging: errors.md
       - Architecture: architecture.md
