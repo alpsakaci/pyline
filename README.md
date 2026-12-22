@@ -29,13 +29,15 @@ pip install pyline-core
 
 ### 1. Define Components and Register Handlers
 
-Use the `@mediator.register` decorator to map Commands and Queries to their respective Handlers. Define the expected return type for Queries by inheriting from `Query[TResult]`.
+Create a `HandlerMediator` and use its `@mediator.register` decorator to map Commands and Queries to their respective Handlers. Define the expected return type for Queries by inheriting from `Query[TResult]`.
 
 ```python
 from dataclasses import dataclass
 from typing import Any
 
-from pyline import Command, Query, CommandHandler, QueryHandler, mediator
+from pyline import Command, Query, CommandHandler, QueryHandler, HandlerMediator
+
+mediator = HandlerMediator()
 
 @dataclass
 class CreateUserCommand(Command):
@@ -112,9 +114,9 @@ app_mediator = HandlerMediator(middlewares=[uow])
 
 Nested sends join the same unit; other tasks (such as `EventBus` handlers) cannot use it. `uow.after_commit(callback)` defers work such as cache invalidation until the outermost unit has committed. See [Unit of Work](https://alpsakaci.github.io/pyline/usage/#unit-of-work-sessions-and-transactions).
 
-### 5. Use Your Own Mediator in Applications
+### 5. Build Instances in One Place
 
-The module-level `mediator` is handy for scripts. In an application, create a `HandlerMediator()` in your composition root instead: tests get a fresh, isolated instance and middlewares stay scoped to it. `has_handler()` and `registered_types()` show what is registered. See [Your Own Mediator Instance](https://alpsakaci.github.io/pyline/usage/#your-own-mediator-instance).
+PyLine has no global instances. Create your mediators and event bus once, in the composition root, and pass them on: tests get fresh, isolated instances and middlewares stay scoped to each. `has_handler()` and `registered_types()` show what is registered. See [Your Own Mediator Instance](https://alpsakaci.github.io/pyline/usage/#your-own-mediator-instance).
 
 ## Advanced: Pipeline Orchestration
 
@@ -174,7 +176,7 @@ async def publish_events() -> None:
 asyncio.run(publish_events())
 ```
 
-`EventBus` is in-memory and fire-and-forget: if the process stops, pending events are lost, and handler errors are logged and passed to an optional `on_error` hook, never to the publisher. For events that must not be lost, `EventBus(unit_of_work=uow, outbox=store)` writes them to your database in the same transaction as the data and an `OutboxRelay` delivers them, at least once; you implement the three-method `OutboxStore` on any database. See [Durable Events](https://alpsakaci.github.io/pyline/usage/#durable-events-transactional-outbox) and [Limits of `EventBus`](https://alpsakaci.github.io/pyline/usage/#limits-of-eventbus).
+`EventBus` is in-memory and fire-and-forget: if the process stops, pending events are lost, and handler errors are logged and passed to an optional `on_error` hook, never to the publisher. For events that must not be lost, `EventBus(unit_of_work=uow, outbox=store)` writes them to your database in the same transaction as the data and an `OutboxRelay` delivers them, at least once; you implement the four-method `OutboxStore` on any database. See [Durable Events](https://alpsakaci.github.io/pyline/usage/#durable-events-transactional-outbox) and [Limits of `EventBus`](https://alpsakaci.github.io/pyline/usage/#limits-of-eventbus).
 
 ## Documentation
 

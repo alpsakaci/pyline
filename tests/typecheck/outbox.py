@@ -12,6 +12,7 @@ class DocumentStore:
     async def pending(self, limit: int) -> Sequence[BaseEvent]:
         return []
     async def mark_dispatched(self, event_ids: Sequence[UUID]) -> None: ...
+    async def mark_failed(self, event_ids: Sequence[UUID]) -> None: ...
 
 
 class SyncStore:
@@ -19,6 +20,7 @@ class SyncStore:
     async def pending(self, limit: int) -> Sequence[BaseEvent]:
         return []
     async def mark_dispatched(self, event_ids: Sequence[UUID]) -> None: ...
+    async def mark_failed(self, event_ids: Sequence[UUID]) -> None: ...
 
 
 @asynccontextmanager
@@ -30,6 +32,6 @@ uow = UnitOfWork(begin)
 store: OutboxStore = DocumentStore()
 in_memory: OutboxStore = InMemoryOutboxStore()
 bus = EventBus(unit_of_work=uow, outbox=store)
-relay = OutboxRelay(store, bus, batch_size=50, interval=0.5)
+relay = OutboxRelay(store, bus, batch_size=50, interval=0.5, max_attempts=3)
 uow.before_commit(lambda: None)
 EventBus(unit_of_work=uow, outbox=SyncStore())  # E: arg-type

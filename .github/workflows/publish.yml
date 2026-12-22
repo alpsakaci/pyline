@@ -26,6 +26,8 @@ jobs:
         python -m pip install --upgrade pip build twine
         python -m build
         twine check --strict dist/*
+    - name: Check that CHANGELOG.md has notes for this version
+      run: python scripts/release_notes.py "$GITHUB_REF_NAME" > /dev/null
     - name: Check that the tag matches the package version
       run: |
         version=$(python -c "import sys; sys.path.insert(0, 'src'); import pyline; print(pyline.__version__)")
@@ -52,3 +54,23 @@ jobs:
         name: dist
         path: dist/
     - uses: pypa/gh-action-pypi-publish@release/v1
+
+  release:
+    # A GitHub release with the CHANGELOG section as notes and the files
+    # uploaded to PyPI as assets.
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/download-artifact@v8
+      with:
+        name: dist
+        path: dist/
+    - name: Create the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 scripts/release_notes.py "$GITHUB_REF_NAME" > notes.md
+        gh release create "$GITHUB_REF_NAME" dist/* --title "pyline $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

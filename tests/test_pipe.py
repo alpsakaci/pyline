@@ -77,32 +77,9 @@ async def test_pipe_raises_pipeline_error_for_non_dataclass(mediator: HandlerMed
         
     assert "Step NonDataclassCommand must be a dataclass" in str(exc_info.value)
 
-@pytest.mark.asyncio
-async def test_pipe_uses_default_mediator():
-    from pyline import mediator as default_mediator
-    
-    # We will register a dummy step to the default mediator just for this test
-    @dataclass
-    class DefaultMedQuery(Query):
-        val: int
-    
-    @dataclass
-    class DefaultMedQueryResult(QueryResult):
-        out: int
-
-    class DefaultMedQueryHandler(QueryHandler):
-        async def handle(self, query: DefaultMedQuery) -> DefaultMedQueryResult:
-            return DefaultMedQueryResult(out=query.val)
-            
-    default_mediator.register_handler(DefaultMedQuery, DefaultMedQueryHandler())
-    
-    context = {"val": 42}
-    with pytest.warns(DeprecationWarning, match="Pipe without mediator= uses the module-level pyline.mediator"):
-        pipe = Pipe("DefaultMedPipe", context, [DefaultMedQuery])
-    assert pipe.mediator is default_mediator
-    result = await pipe.run()
-
-    assert result["out"] == 42
+def test_pipe_requires_a_mediator():
+    with pytest.raises(TypeError, match="mediator"):
+        Pipe("NoMediator", {}, [])  # type: ignore[call-arg]
 
 
 @pytest.mark.asyncio
@@ -300,15 +277,6 @@ def test_pipe_is_exported_from_package_root():
 
     assert pyline.Pipe is ModulePipe
     assert "Pipe" in pyline.__all__
-
-
-def test_pipe_with_mediator_does_not_warn():
-    import warnings as w
-    from pyline import HandlerMediator
-
-    with w.catch_warnings():
-        w.simplefilter("error")
-        Pipe("explicit", {}, [], mediator=HandlerMediator())
 
 
 def test_pipe_module_does_not_import_the_global_mediator():

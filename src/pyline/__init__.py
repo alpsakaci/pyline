@@ -17,7 +17,7 @@ from .outbox import InMemoryOutboxStore, OutboxRelay, OutboxStore
 from .unit_of_work import AfterCommit, BeforeCommit, UnitOfWork
 from .pipe import Pipe
 
-__version__ = "4.2.0"
+__version__ = "5.0.0"
 
 __all__ = [
     "AfterCommit",
@@ -48,9 +48,4 @@ __all__ = [
     "QueryHandler",
     "QueryResult",
     "UnitOfWork",
-    "event_bus",
-    "mediator",
 ]
-
-mediator = HandlerMediator()
-event_bus = EventBus()

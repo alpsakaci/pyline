@@ -10,7 +10,7 @@ class PipelineError(PyLineError):
     """Raised when a pipeline configuration is invalid or execution fails."""
     pass
 
-class IncompatibleHandlerError(HandlerNotFoundError, TypeError):
+class IncompatibleHandlerError(PyLineError, TypeError):
     """
     Raised when a handler exists but cannot handle the message.
 
@@ -21,8 +21,8 @@ class IncompatibleHandlerError(HandlerNotFoundError, TypeError):
     type (`EventHandler[UserCreated]`) that the subscribed type is not, nor a
     subclass of.
 
-    Subclasses `HandlerNotFoundError`, which `send` raised for this case before
-    4.0.0, and `TypeError`, so existing `except` clauses keep working.
+    A `TypeError`: the handler and the message do not fit. Not a
+    `HandlerNotFoundError` (since 5.0): a handler exists, it is the wrong one.
     """
     pass
 

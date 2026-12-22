@@ -119,7 +119,7 @@ The decorator is checked at registration time only: a type checker cannot check 
 
 ### Your Own Mediator Instance
 
-`from pyline import mediator` is a module-level instance shared by the whole process; it stays for small scripts and backward compatibility. Applications should create their own `HandlerMediator` in one place (the composition root) and pass it on:
+PyLine has no global instances (`pyline.mediator` and `pyline.event_bus` were removed in 5.0). Create each `HandlerMediator` and `EventBus` in one place, the composition root, and pass it on:
 
 - **Isolation:** each test builds a fresh mediator, so registrations and middlewares never leak between tests.
 - **Separate chains:** middlewares belong to an instance, so commands and queries can use different chains (for example a transaction only around commands) with two mediators.
@@ -176,7 +176,7 @@ logged_mediator = HandlerMediator(middlewares=[logging_middleware])
 
 - **Order:** the first middleware is the outermost. With `middlewares=[logging_middleware, uow]` logging runs first and measures the transaction too (see [Unit of Work](#unit-of-work-sessions-and-transactions)).
 - **Control:** a middleware can change the result, raise, or return without calling `call_next` (for example a cache hit).
-- **Errors:** `HandlerNotFoundError` for an unregistered message (resolution is by exact class) is raised before any middleware runs. `IncompatibleHandlerError` (a subclass of `HandlerNotFoundError`) means a handler is registered but is of the wrong kind, such as a query handler for a command.
+- **Errors:** `HandlerNotFoundError` for an unregistered message (resolution is by exact class) is raised before any middleware runs. `IncompatibleHandlerError` (a `TypeError`) means a handler is registered but is of the wrong kind, such as a query handler for a command.
 
 `add_middleware` appends a middleware to an existing mediator and returns it, so it also works as a decorator: `@mediator.add_middleware`.
 
@@ -285,7 +285,7 @@ final_context = asyncio.run(pipe.run())
 print(final_context["user_id"], final_context["email"])
 ```
 
-`run()` returns the final context of that run (also kept in `pipe.context`). Each run starts from a copy of the initial context: the dict you pass in is never changed, so the same pipe can be run again, or concurrently, and gives the same result each time. A run that fails leaves `pipe.context` at the last finished run. Pass the mediator the steps are registered on. Omitting `mediator=` falls back to the module-level `pyline.mediator`; that default is deprecated (it emits a `DeprecationWarning`) and 5.0 will require the argument.
+`run()` returns the final context of that run (also kept in `pipe.context`). Each run starts from a copy of the initial context: the dict you pass in is never changed, so the same pipe can be run again, or concurrently, and gives the same result each time. A run that fails leaves `pipe.context` at the last finished run. `mediator=` is required: the mediator the steps are registered on.
 
 ### Automatic Result Propagation
 If a step returns a result, it is merged into the pipeline's `context`, and later steps can use the new values. The result can be:
@@ -470,11 +470,12 @@ assert welcomed == [1]  # account 2 rolled back, so it was never announced
 
 Publishing after commit still keeps events in memory: if the process stops between the commit and the handlers, they are lost. When an event must not be lost (an order is placed, a payment is taken), give the bus an **outbox**: the event is written to your database inside the same transaction as the data, and an `OutboxRelay` delivers it from there.
 
-PyLine stores nothing and connects to nothing. You implement `OutboxStore`, three methods on your own database, and PyLine calls them:
+PyLine stores nothing and connects to nothing. You implement `OutboxStore`, four methods on your own database, and PyLine calls them:
 
 - `add(event)`: called inside the unit of work, just before it commits. Write with the unit's session (`uow.current`), so the event commits or rolls back with the data. If it raises, the unit rolls back.
 - `pending(limit)`: the events not yet dispatched, oldest first.
 - `mark_dispatched(event_ids)`: after their handlers succeeded.
+- `mark_failed(event_ids)`: after their handlers failed `max_attempts` times; keep them aside for a person to look at.
 
 Any storage works as long as `add` is part of the same atomic write as the data: a table in a SQL database (see the [recipe](recipes.md#durable-events-outbox)), a document database's multi-document transaction, or a list of pending events inside the very document the handler changes. Serializing events is up to the store.
 
@@ -496,6 +497,7 @@ class Database:
         self.orders: list[int] = []
         self.outbox: dict[UUID, BaseEvent] = {}  # the outbox table
         self.dispatched: set[UUID] = set()
+        self.failed: set[UUID] = set()  # set aside after max_attempts
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[Session]:
@@ -513,10 +515,14 @@ class DatabaseOutbox:
         self.uow.current.outbox.append(event)
 
     async def pending(self, limit: int) -> Sequence[BaseEvent]:
-        return [e for id_, e in self.db.outbox.items() if id_ not in self.db.dispatched][:limit]
+        done = self.db.dispatched | self.db.failed
+        return [e for id_, e in self.db.outbox.items() if id_ not in done][:limit]
 
     async def mark_dispatched(self, event_ids: Sequence[UUID]) -> None:
         self.db.dispatched.update(event_ids)
+
+    async def mark_failed(self, event_ids: Sequence[UUID]) -> None:
+        self.db.failed.update(event_ids)
 
 @dataclass(frozen=True, kw_only=True)
 class OrderPlaced(BaseEvent):
@@ -588,7 +594,7 @@ What the outbox guarantees, and what it asks of you:
 
 - **At least once.** An event is marked dispatched only after all of its handlers succeeded. If one fails, the event stays pending and is delivered again, to all of its handlers, on a later pass; so is an event whose process stopped before `mark_dispatched`. Handlers must be idempotent; `event.event_id` is a natural key.
 - **Mostly in order, one at a time.** The relay delivers a batch in the order `pending` returns it, one event after another. A failed event stays pending while the rest of the batch goes on, and the relay reads no further batch until its next pass; so a retried event arrives after later ones, and handlers must not rely on strict order.
-- **Events that always fail** are retried on every pass and take a place in each batch; a full batch of them stops the outbox. Count failures in `on_error` (or in the store) and have `pending` skip an event after a number of attempts, moving it aside for a person to look at.
+- **Events that keep failing are set aside.** After `max_attempts` failed deliveries (10 by default) the relay calls `mark_failed` and logs the event (logger `pyline.outbox`), so it cannot block the others. Attempts are counted in memory by the relay, so a restart starts the count over. To retry a set-aside event, clear its failed flag in your store.
 - **Several processes.** Each process may run a relay; make `pending` claim its rows (for example `SELECT ... FOR UPDATE SKIP LOCKED`) or run the relay in one process only.
 - **Events outside a unit** (published before any `send`, or from an event handler with no `UnitOfWork` middleware) are not stored: they are dispatched at once, in memory.
 - For tests, `InMemoryOutboxStore` keeps events in a list. It takes no part in transactions, so it is not durable.
@@ -603,7 +609,7 @@ What the outbox guarantees, and what it asks of you:
 - **Handler errors stay inside the bus.** An exception in a handler is logged (logger `pyline.event_bus`) and passed to `on_error` if set: the publisher is not told, other handlers still run, and there is no retry.
 - **No ordering.** Handlers of one event run concurrently; do not rely on the order of handlers or of events.
 - **Needs a running event loop.** Call `publish` from async code on the event loop; from synchronous code or another thread it raises `EventBusError`, whether or not anyone subscribes.
-- **Closed after `shutdown()`.** Events published afterwards are dropped with a warning (`bus.closed` is `True`). `bus.start()` opens it again and keeps the subscriptions, for example between tests that share the module-level `event_bus`.
+- **Closed after `shutdown()`.** Events published afterwards are dropped with a warning (`bus.closed` is `True`). `bus.start()` opens it again and keeps the subscriptions.
 - **Its own middleware chain.** Event handlers do not pass through the `HandlerMediator`'s middlewares; give the bus its own with `EventBus(middlewares=[...])` (see [Event Middlewares](#event-middlewares)).
 
 Use the plain bus for side effects that may be lost or repeated by hand: notifications, cache invalidation, metrics, logging. When an event must not be lost, use the [outbox](#durable-events-transactional-outbox). It makes events durable inside your process; to hand them to other services, have an outbox handler forward them to a broker.

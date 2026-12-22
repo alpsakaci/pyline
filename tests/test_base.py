@@ -26,5 +26,6 @@ async def test_abstract_methods_coverage():
 def test_exceptions_inheritance():
     assert issubclass(HandlerNotFoundError, PyLineError)
     assert issubclass(PipelineError, PyLineError)
-    assert issubclass(IncompatibleHandlerError, HandlerNotFoundError)
+    assert not issubclass(IncompatibleHandlerError, HandlerNotFoundError)
     assert issubclass(IncompatibleHandlerError, TypeError)
+    assert issubclass(IncompatibleHandlerError, PyLineError)

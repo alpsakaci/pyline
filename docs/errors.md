@@ -9,7 +9,7 @@ Every PyLine exception derives from `PyLineError`, so `except PyLineError` catch
 | Exception | Also a | Raised by | Means |
 |---|---|---|---|
 | `HandlerNotFoundError` | | `send` | No handler is registered for the message's exact class. |
-| `IncompatibleHandlerError` | `HandlerNotFoundError`, `TypeError` | `register_handler`, `@register`, `send`, `EventBus.subscribe` | A handler cannot handle the message or event it is wired to. |
+| `IncompatibleHandlerError` | `PyLineError`, `TypeError` | `register_handler`, `@register`, `send`, `EventBus.subscribe` | A handler cannot handle the message or event it is wired to. |
 | `NoActiveUnitOfWorkError` | | `UnitOfWork.current`, `UnitOfWork.after_commit` | Called outside a unit of work owned by the current task. |
 | `EventBusError` | `RuntimeError` | `EventBus.publish` | No running event loop. |
 | `PipelineError` | | `Pipe.run` | A step cannot be built from the context, or returned an unusable result. |
@@ -110,7 +110,7 @@ else:
     raise AssertionError("expected IncompatibleHandlerError")
 ```
 
-It subclasses `HandlerNotFoundError` (raised for these cases before 4.0) and `TypeError`, so existing `except` clauses keep working.
+It is a `TypeError`, not a `HandlerNotFoundError` (it was one before 5.0): a handler exists, but it is the wrong one.
 
 ### NoActiveUnitOfWorkError
 
@@ -206,7 +206,7 @@ logging.getLogger("pyline.pipe").setLevel(logging.INFO)     # step-by-step pipel
 | `pyline.event_bus` | `INFO` | Shutdown progress: waiting for handlers, all done, remaining handlers cancelled. |
 | `pyline.event_bus` | `DEBUG` | Each handler run. |
 | `pyline.unit_of_work` | `ERROR` | An `after_commit` callback raised (with traceback). The data is committed; the other callbacks still run. |
-| `pyline.outbox` | `ERROR` | `OutboxStore.pending` or `mark_dispatched` raised inside `OutboxRelay.run` (with traceback); the pass is retried after `interval`. |
+| `pyline.outbox` | `ERROR` | An event failed `max_attempts` deliveries and was set aside with `mark_failed`; or a store method raised inside `OutboxRelay.run` (with traceback) and the pass is retried after `interval`. |
 | `pyline.pipe` | `INFO` | A pipeline started, each step started and finished, the pipeline finished. |
 
 `HandlerMediator` does not log: errors from `send` reach the caller, and a middleware is the place to log every message (see [Middleware](usage.md#middleware)).

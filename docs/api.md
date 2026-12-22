@@ -8,7 +8,7 @@ Everything below is importable from the package root, for example `from pyline i
 
 ### Module-level Instances
 
-`pyline.mediator` (a `HandlerMediator`) and `pyline.event_bus` (an `EventBus`) are created when `pyline` is imported and shared by the whole process. They suit small scripts and keep older code working. Applications should build their own instances in one place and pass them on: see [Your Own Mediator Instance](usage.md#your-own-mediator-instance). No part of the library depends on them: a `Pipe` created without `mediator=` still falls back to `pyline.mediator`, but that is deprecated and will be removed in 5.0.
+PyLine creates no instances of its own: build each `HandlerMediator` and `EventBus` in one place and pass them on (see [Your Own Mediator Instance](usage.md#your-own-mediator-instance)). The module-level `pyline.mediator` and `pyline.event_bus` were removed in 5.0; `pyline.event_bus` now names the module.
 
 ## Messages and Handlers
 

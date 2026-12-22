@@ -37,6 +37,7 @@ class Database:
     def __init__(self) -> None:
         self.transactions: list[Transaction] = []
         self.dispatched: set[UUID] = set()
+        self.failed: set[UUID] = set()
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[Transaction]:
@@ -69,12 +70,15 @@ class TransactionalStore:
     async def pending(self, limit: int) -> Sequence[BaseEvent]:
         events = [
             e for t in self.db.transactions if t.outcome == "committed"
-            for e in t.events if e.event_id not in self.db.dispatched
+            for e in t.events if e.event_id not in self.db.dispatched | self.db.failed
         ]
         return events[:limit]
 
     async def mark_dispatched(self, event_ids: Sequence[UUID]) -> None:
         self.db.dispatched.update(event_ids)
+
+    async def mark_failed(self, event_ids: Sequence[UUID]) -> None:
+        self.db.failed.update(event_ids)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -419,7 +423,54 @@ async def test_relay_run_logs_store_errors_and_keeps_going(caplog: pytest.LogCap
     assert "Error while dispatching outbox events" in caplog.text
 
 
-@pytest.mark.parametrize("kwargs", [{"batch_size": 0}, {"interval": 0}])
+@pytest.mark.asyncio
+async def test_event_that_keeps_failing_is_set_aside(app: App, caplog: pytest.LogCaptureFixture) -> None:
+    app.recorder.fail_times = 1_000  # every delivery fails
+    await app.mediator.send(Register(["poison"]))
+    relay = OutboxRelay(app.store, app.bus, max_attempts=3)
+
+    for _ in range(2):
+        assert await relay.dispatch_pending() == 0
+        assert app.db.failed == set()  # still pending
+
+    assert await relay.dispatch_pending() == 0
+    poison = app.db.transactions[0].events[0]
+    assert app.db.failed == {poison.event_id}
+    assert await app.store.pending(10) == []
+    assert f"Event UserRegistered {poison.event_id} failed 3 times; set aside with mark_failed" in caplog.text
+
+    app.recorder.fail_times = 0
+    await app.mediator.send(Register(["next"]))
+    assert await relay.dispatch_pending() == 1  # the outbox moves on
+    assert app.recorder.names == ["next"]
+
+
+@pytest.mark.asyncio
+async def test_full_batch_of_failing_events_no_longer_blocks(app: App) -> None:
+    app.recorder.fail_times = 4  # the first two events fail twice each
+    await app.mediator.send(Register(["a", "b"]))
+    await app.mediator.send(Register(["c"]))
+    relay = OutboxRelay(app.store, app.bus, batch_size=2, max_attempts=2)
+
+    assert await relay.dispatch_pending() == 0  # a, b fail; c is not read yet
+    assert await relay.dispatch_pending() == 1  # a, b set aside; c delivered
+    assert app.recorder.names == ["c"]
+    assert len(app.db.failed) == 2
+
+
+@pytest.mark.asyncio
+async def test_success_after_a_failure_resets_the_count(app: App) -> None:
+    app.recorder.fail_times = 1
+    await app.mediator.send(Register(["alp"]))
+    relay = OutboxRelay(app.store, app.bus, max_attempts=2)
+
+    assert await relay.dispatch_pending() == 0
+    assert await relay.dispatch_pending() == 1
+    assert app.db.failed == set()
+    assert relay._attempts == {}
+
+
+@pytest.mark.parametrize("kwargs", [{"batch_size": 0}, {"interval": 0}, {"max_attempts": 0}])
 def test_relay_rejects_bad_settings(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):
         OutboxRelay(InMemoryOutboxStore(), EventBus(), **kwargs)  # type: ignore[arg-type]
@@ -457,6 +508,8 @@ async def test_in_memory_store() -> None:
     assert await store.pending(1) == [first]
     await store.mark_dispatched([first.event_id])
     assert await store.pending(10) == [second]
+    await store.mark_failed([second.event_id])
+    assert await store.pending(10) == []
 
 
 def test_outbox_names_are_exported() -> None:

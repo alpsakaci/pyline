@@ -77,4 +77,5 @@ nav:
       - Errors and Logging: errors.md
       - Architecture: architecture.md
       - API Reference: api.md
+      - Upgrading to 5.0: upgrading.md
       - Changelog: changelog.md

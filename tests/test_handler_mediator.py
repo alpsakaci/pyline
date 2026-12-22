@@ -72,8 +72,8 @@ async def test_send_incompatible_handler_raises_error(mediator: HandlerMediator)
 
     assert "Incompatible handler for DummyCommand" in str(exc_info.value)
     assert "DummyQueryHandler is not a CommandHandler" in str(exc_info.value)
-    # Backward compatible: still a HandlerNotFoundError.
-    assert isinstance(exc_info.value, HandlerNotFoundError)
+    # Since 5.0 a wrong handler is not reported as a missing one.
+    assert not isinstance(exc_info.value, HandlerNotFoundError)
 
 
 @pytest.mark.asyncio

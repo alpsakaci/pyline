@@ -2,7 +2,7 @@ import asyncio
 import pytest
 from dataclasses import dataclass
 from typing import TypeVar
-from pyline import BaseEvent, EventHandler, event_bus
+from pyline import BaseEvent, EventHandler
 
 TE = TypeVar("TE", bound=BaseEvent)
 
@@ -261,13 +261,22 @@ async def test_start_on_open_bus_does_nothing():
 
 
 @pytest.mark.asyncio
-async def test_module_level_bus_can_be_restarted():
-    await event_bus.shutdown()
-    try:
-        assert event_bus.closed
-    finally:
-        event_bus.start()
-    assert not event_bus.closed
+async def test_closed_bus_can_be_restarted():
+    from pyline.event_bus import EventBus
+    bus = EventBus()
+    await bus.shutdown()
+    assert bus.closed
+    bus.start()
+    assert not bus.closed
+
+
+def test_no_module_level_instances():
+    import pyline
+    from pyline import event_bus as module  # the submodule, not a bus
+
+    assert not hasattr(pyline, "mediator")
+    assert not isinstance(module, pyline.EventBus)
+    assert "mediator" not in pyline.__all__ and "event_bus" not in pyline.__all__
 
 
 def test_publish_without_event_loop_raises():

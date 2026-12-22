@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [5.0.0] - 2026-12-22
+Removes what 4.x kept for backward compatibility and completes the outbox. See [Upgrading to 5.0](https://alpsakaci.github.io/pyline/upgrading/).
+
+### Removed
+- **Breaking:** the module-level instances `pyline.mediator` and `pyline.event_bus` (and their `__all__` entries). Build a `HandlerMediator` and an `EventBus` in the composition root; `pyline.event_bus` now names the module.
+- **Breaking:** the implicit mediator of `Pipe`: `mediator=` is required (deprecated in 4.2.0).
+
+### Changed
+- **Breaking:** `IncompatibleHandlerError` subclasses `PyLineError` and `TypeError`, no longer `HandlerNotFoundError`: a wrong handler is not a missing one.
+- **Breaking:** `OutboxStore` has a fourth method, `mark_failed(event_ids)`.
+
+### Added
+- `OutboxRelay(max_attempts=10)`: an event whose handlers failed that many deliveries is set aside with `OutboxStore.mark_failed` and logged (logger `pyline.outbox`), so events that keep failing no longer block the outbox. A batch whose events were all delivered or set aside no longer ends the pass. `InMemoryOutboxStore.failed`.
+- GitHub releases: the publish workflow creates one per tag, with the CHANGELOG section as notes and the built files as assets; it fails before publishing if the CHANGELOG has no section for the version.
+
+### Documentation
+- Upgrading to 5.0 guide.
+- Outbox: delivery order corrected (a failed event stays pending while the rest of its batch goes on), set-aside events, `failed_at` in the SQLAlchemy store of the recipe.
+- No page uses global instances; the architecture decision on globals records their removal.
+
 ## [4.2.0] - 2026-12-22
 ### Added
 - `UnitOfWork.after_commit(callback)`: runs a plain or async callback once the outermost unit of work has committed, in registration order, before `send` returns; dropped if the unit rolls back or committing fails. For cache invalidation and notifications that must not happen before the data is committed, also from nested sends. A failing callback is logged and the others still run. Raises `NoActiveUnitOfWorkError` outside a unit of work owned by the current task. Type alias `AfterCommit`.

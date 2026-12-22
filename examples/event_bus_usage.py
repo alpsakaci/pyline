@@ -1,6 +1,8 @@
 import asyncio
 from dataclasses import dataclass
-from pyline import BaseEvent, EventHandler, event_bus
+from pyline import BaseEvent, EventBus, EventHandler
+
+event_bus = EventBus()
 
 
 # 1. Define an Event hierarchy

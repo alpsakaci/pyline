@@ -1,7 +1,9 @@
 import asyncio
 from dataclasses import dataclass
 from typing import Any
-from pyline import Query, QueryResult, QueryHandler, Command, CommandHandler, mediator
+from pyline import Query, QueryResult, QueryHandler, Command, CommandHandler, HandlerMediator
+
+mediator = HandlerMediator()  # build it once, in your composition root
 
 
 @dataclass

@@ -9,7 +9,7 @@ pip install pyline-core fastapi "sqlalchemy[asyncio]" asyncpg
 ```
 
 !!! note "Not run by the docs tests"
-    These examples need FastAPI, SQLAlchemy and a database, so the automatic documentation tests skip them. They were checked by hand with `mypy --strict` and run end to end on SQLite (FastAPI 0.168, SQLAlchemy 2.1, Pydantic 2.14): create, read, 404, a duplicate name rolled back at commit with no event published, an event handler reading the committed user in its own transaction, and with the outbox: the event stored with the user, delivered by the relay, kept after a failed handler and delivered on the next pass.
+    These examples need FastAPI, SQLAlchemy and a database, so the automatic documentation tests skip them. They were checked by hand with `mypy --strict` and run end to end on SQLite (FastAPI 0.168, SQLAlchemy 2.1, Pydantic 2.14): create, read, 404, a duplicate name rolled back at commit with no event published, an event handler reading the committed user in its own transaction, and with the outbox: the event stored with the user, delivered by the relay, kept after a failed handler and delivered on the next pass, and an event that keeps failing set aside with `failed_at`.
 
 ## The Database
 
@@ -227,6 +227,7 @@ class OutboxRow(Base):
     event_type: Mapped[str]
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     dispatched_at: Mapped[datetime | None] = mapped_column(default=None, index=True)
+    failed_at: Mapped[datetime | None] = mapped_column(default=None)  # set aside after max_attempts
 
 
 EVENT_TYPES: dict[str, type[BaseEvent]] = {
@@ -263,7 +264,7 @@ class SqlOutboxStore:
         async with self.sessions() as session:
             rows = await session.scalars(
                 select(OutboxRow)
-                .where(OutboxRow.dispatched_at.is_(None))
+                .where(OutboxRow.dispatched_at.is_(None), OutboxRow.failed_at.is_(None))
                 .order_by(OutboxRow.position)
                 .limit(limit)
                 # With several app processes on PostgreSQL, claim rows instead:
@@ -277,6 +278,12 @@ class SqlOutboxStore:
                 update(OutboxRow)
                 .where(OutboxRow.event_id.in_(event_ids))
                 .values(dispatched_at=datetime.now())
+            )
+
+    async def mark_failed(self, event_ids: Sequence[uuid.UUID]) -> None:
+        async with self.sessions.begin() as session:
+            await session.execute(
+                update(OutboxRow).where(OutboxRow.event_id.in_(event_ids)).values(failed_at=datetime.now())
             )
 ```
 

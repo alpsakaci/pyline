@@ -1,7 +1,9 @@
 import asyncio
 from dataclasses import dataclass
 from typing import Any
-from pyline import Command, Query, CommandHandler, QueryHandler, QueryResult, mediator
+from pyline import Command, Query, CommandHandler, QueryHandler, QueryResult, HandlerMediator
+
+mediator = HandlerMediator()
 from pyline.pipe import Pipe
 from pyline.exceptions import PipelineError
 

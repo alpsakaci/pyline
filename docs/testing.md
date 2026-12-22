@@ -104,7 +104,7 @@ class FakeDatabase:
 
 ## A Fresh Mediator per Test
 
-Build the application the way the composition root does, from fixtures. Each test gets new instances, so registrations, middlewares and subscriptions never leak between tests. Avoid the module-level `pyline.mediator` in code under test for the same reason.
+Build the application the way the composition root does, from fixtures. Each test gets new instances, so registrations, middlewares and subscriptions never leak between tests.
 
 ```python
 @dataclass
@@ -191,6 +191,6 @@ async def test_event_handler_errors_are_reported() -> None:
 
 ## Tips
 
-- **Shared module-level `event_bus`:** after a test calls `shutdown()`, call `event_bus.start()` (in a fixture) so the next test can publish again; subscriptions are kept.
+- **Outbox handlers:** with an `InMemoryOutboxStore`, call `await OutboxRelay(store, bus).dispatch_pending()` in the test to deliver what the command stored, instead of running the relay in the background.
 - **Type-check your tests:** handlers, `send` and `subscribe` are typed, so running `mypy --strict` on the test suite catches a test that sends the wrong message or expects the wrong result type.
 - **Errors:** see [Errors and Logging](errors.md) for what each exception means.
